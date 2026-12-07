@@ -8,6 +8,7 @@ import {
 import { checkRateLimit, getClientIp } from "../lib/rate-limit.js";
 import { setTypingStatus, getTypingUsers } from "../lib/typing-store.js";
 import { ensureIndexes } from "../lib/mongodb.js";
+import { stripMarkdownForSpeech } from "../lib/browser-notify.js";
 
 test("normalizeEmail trims and lowercases strings", () => {
   assert.equal(normalizeEmail("  User@Example.COM "), "user@example.com");
@@ -109,10 +110,22 @@ test("ensureIndexes creates expected indexes and tolerates individual warnings",
   };
 
   const results = await ensureIndexes(mockDb);
-  assert.equal(results.length, 10);
+  assert.equal(results.length, 12);
   assert.ok(created.some((entry) => entry.name === "users" && entry.options.unique));
   assert.ok(created.some((entry) => entry.name === "chatboxes"));
+  assert.ok(created.some((entry) => entry.name === "bookmarks"));
+  assert.ok(created.some((entry) => entry.name === "password_resets" && entry.options.expireAfterSeconds === 0));
   assert.ok(
     results.some((r) => r.collection === "notifications" && r.status === "warning")
   );
+});
+
+test("stripMarkdownForSpeech strips fenced code, links, and formatting cleanly", () => {
+  const input = "# Hello **World**!\nCheck [this link](https://example.com) and `inline()`.\n```js\nconsole.log(1);\n```";
+  const output = stripMarkdownForSpeech(input);
+  assert.equal(output.includes("**"), false);
+  assert.equal(output.includes("https://example.com"), false);
+  assert.ok(output.includes("Hello World"));
+  assert.ok(output.includes("this link"));
+  assert.ok(output.includes("Code block."));
 });

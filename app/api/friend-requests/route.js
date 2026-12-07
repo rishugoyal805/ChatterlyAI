@@ -93,6 +93,23 @@ export async function POST(req) {
       );
     }
 
+    const senderBlocked = Array.isArray(sender.blockedUsers)
+      ? sender.blockedUsers.map((e) => String(e).toLowerCase())
+      : [];
+    const targetBlocked = Array.isArray(targetUser.blockedUsers)
+      ? targetUser.blockedUsers.map((e) => String(e).toLowerCase())
+      : [];
+
+    if (
+      senderBlocked.includes(targetUser.email.toLowerCase()) ||
+      targetBlocked.includes(sender.email.toLowerCase())
+    ) {
+      return NextResponse.json(
+        { success: false, message: "Unable to send friend request to this user." },
+        { status: 403 }
+      );
+    }
+
     const existingChat = await db.collection("chatboxes").findOne({
       participants: { $all: [sender.email, targetUser.email] },
     });

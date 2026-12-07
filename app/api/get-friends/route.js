@@ -80,6 +80,12 @@ export async function GET(req) {
       }
     }
 
+    const mutedSet = new Set(
+      Array.isArray(user.mutedChatboxes)
+        ? user.mutedChatboxes.map((id) => String(id))
+        : []
+    );
+
     const friends = chatboxes.map((chat) => {
       const chatboxId = chat._id.toString();
       const otherParticipants = (chat.participants || []).filter(
@@ -100,6 +106,7 @@ export async function GET(req) {
         participants: chat.participants || [],
         lastModified: fromArr?.lastModified || chat.lastModified,
         pinned: chat.pinned || false,
+        muted: mutedSet.has(chatboxId),
         unreadCount: unreadByChatbox.get(chatboxId) || 0,
       };
     });

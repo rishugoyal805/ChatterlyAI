@@ -25,10 +25,19 @@ import {
   Reply,
   Sparkles,
   Search,
+  Bookmark,
+  Forward,
+  GraduationCap,
+  ChevronDown,
+  Square,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
 import ShareChatModal from "@/components/ask-doubt/ShareChatModal";
+import StudyToolsModal from "@/components/ask-doubt/StudyToolsModal";
+import ForwardMessageModal from "@/components/ForwardMessageModal";
+import MarkdownRenderer from "@/components/MarkdownRenderer";
+import ThemeToggle from "@/components/ThemeToggle";
 import { RiUnpinLine } from "react-icons/ri";
 import { TiPinOutline } from "react-icons/ti";
 import { Mic, MicOff } from "lucide-react";
@@ -37,10 +46,7 @@ import { RiEditLine } from "react-icons/ri";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, Suspense } from "react";
-import axios from "axios";
-import ReactMarkdown from "react-markdown";
 import { motion, AnimatePresence } from "framer-motion";
-import remarkGfm from "remark-gfm";
 import {
   FaCopy,
   FaWhatsapp,
@@ -91,6 +97,11 @@ export default function AskDoubtClient() {
   const [replyingTo, setReplyingTo] = useState(null);
   const [reactPickerId, setReactPickerId] = useState(null);
   const [isTogglingPublic, setIsTogglingPublic] = useState(false);
+  const [showStudyTools, setShowStudyTools] = useState(false);
+  const [forwardTarget, setForwardTarget] = useState(null);
+  const [bookmarkedIds, setBookmarkedIds] = useState(new Set());
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const aiAbortRef = useRef(null);
 
   const AI_MODES = [
     { id: "general", label: "General", prefix: "" },
@@ -351,6 +362,149 @@ export default function AskDoubtClient() {
       }
     } catch (err) {
       console.error("Fetch failed:", err);
+    }
+  };
+
+  useEffect(() => {
+    fetch("/api/bookmarks")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.bookmarks)) {
+          setBookmarkedIds(
+            new Set(
+              data.bookmarks
+                .filter((b) => b.source === "ai")
+                .map((b) => String(b.messageId))
+            )
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const stopAiGeneration = () => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setLoading(false);
+    toast.info("Stopped generating response.");
+  };
+
+  const fetchAiResponseWithStreaming = async (promptText, tempAiId) => {
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    const baseUrl = String(
+      process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || ""
+    ).replace(/\/+$/, "");
+
+    const res = await fetch(`${baseUrl}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        user_id: userEmail,
+        message: formatPromptWithMode(promptText),
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`AI backend returned ${res.status}`);
+    }
+
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("text/event-stream") && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let accumulated = "";
+      setMessages((prev) => [
+        ...prev,
+        { id: tempAiId, role: "bot", text: "", isImg: false },
+      ]);
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        for (const line of chunk.split(/\r?\n/)) {
+          if (line.startsWith("data:")) {
+            const payload = line.slice(5).trim();
+            if (payload && payload !== "[DONE]") {
+              accumulated += payload;
+            }
+          }
+        }
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAiId ? { ...m, text: accumulated } : m
+          )
+        );
+      }
+      return accumulated || "Unexpected response format.";
+    }
+
+    const data = await res.json();
+    const fullText = data?.response || "Unexpected response format.";
+    const words = fullText.split(/(\s+)/);
+    if (words.length <= 24) {
+      setMessages((prev) => [
+        ...prev,
+        { id: tempAiId, role: "bot", text: fullText, isImg: false },
+      ]);
+      return fullText;
+    }
+
+    setMessages((prev) => [
+      ...prev,
+      { id: tempAiId, role: "bot", text: "", isImg: false },
+    ]);
+    const chunkSize = Math.max(4, Math.ceil(words.length / 22));
+    for (let i = chunkSize; i <= words.length + chunkSize; i += chunkSize) {
+      if (controller.signal.aborted) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      const partial = words.slice(0, i).join("");
+      setMessages((prev) =>
+        prev.map((m) => (m.id === tempAiId ? { ...m, text: partial } : m))
+      );
+      if (i < words.length) {
+        await new Promise((r) => setTimeout(r, 18));
+      }
+    }
+    return fullText;
+  };
+
+  const handleToggleBookmark = async (msg) => {
+    if (!msg?.id || String(msg.id).startsWith("temp-") || convoId === "Temporary Chat") {
+      return;
+    }
+    const activeChatTitle =
+      user_ai_chats.find((c) => c.convoId === convoId)?.name || "AI Doubt Chat";
+    const msgIdStr = String(msg.id);
+    try {
+      const res = await fetch("/api/bookmarks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "ai",
+          messageId: msgIdStr,
+          contextId: convoId,
+          title: activeChatTitle,
+          senderLabel: msg.role === "user" ? "You" : "ChatterlyAI",
+          text: msg.text,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setBookmarkedIds((prev) => {
+          const next = new Set(prev);
+          if (data.bookmarked) next.add(msgIdStr);
+          else next.delete(msgIdStr);
+          return next;
+        });
+        toast.success(data.bookmarked ? "Saved to Notes!" : "Removed from Saved Notes.");
+      }
+    } catch {
+      toast.error("Failed to save note.");
     }
   };
 
@@ -625,25 +779,15 @@ export default function AskDoubtClient() {
           prev.map((m) => (m.id === tempUserId ? { ...m, id: userMessageId } : m))
         );
       }
-      // 3️⃣ Call AI API to get response
-      const aiRes = await axios.post(
-        `${String(process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || "").replace(/\/+$/, "")}/chat`,
-        {
-          user_id: userEmail,
-          message: formatPromptWithMode(
-            currentReply?.text
-              ? `Context (replying to): "${currentReply.text}"\n\n${input}`
-              : input
-          ),
-        }
+      // 3️⃣ Call AI API with streaming + Abort support
+      const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
+      const aiText = await fetchAiResponseWithStreaming(
+        currentReply?.text
+          ? `Context (replying to): "${currentReply.text}"\n\n${input}`
+          : input,
+        tempAiId
       );
 
-      const aiText = aiRes?.data?.response || "Unexpected response format.";
-      const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
-      const aiMessage = { id: tempAiId, role: "bot", text: aiText, isImg: false };
-
-      // 4️⃣ Show AI response in chat
-      setMessages((prev) => [...prev, aiMessage]);
       socket.current?.emit("send-message", {
         roomId: convoId,
         senderEmail: "AI",
@@ -696,13 +840,15 @@ export default function AskDoubtClient() {
 
       await fetchUserChats(); // Refresh chat list to reflect any changes in chat names
     } catch (err) {
-      // console.error("Error sending message:", err);
-      setError("Something went wrong. Try again.");
-      setMessages((prev) => [
-        ...prev,
-        { role: "bot", text: "⚠️ Server error. Please try again later." },
-      ]);
+      if (err?.name !== "AbortError") {
+        setError("Something went wrong. Try again.");
+        setMessages((prev) => [
+          ...prev,
+          { role: "bot", text: "⚠️ Server error. Please try again later." },
+        ]);
+      }
     } finally {
+      aiAbortRef.current = null;
       setLoading(false);
     }
   };
@@ -921,19 +1067,9 @@ export default function AskDoubtClient() {
         return;
       }
 
-      const aiRes = await axios.post(
-        `${String(process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || "").replace(/\/+$/, "")}/chat`,
-        {
-          user_id: userEmail,
-          message: formatPromptWithMode(cleanPrompt),
-        }
-      );
-
-      const aiText = aiRes?.data?.response || "Unexpected response format.";
       const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
-      const aiMessage = { id: tempAiId, role: "bot", text: aiText, isImg: false };
+      const aiText = await fetchAiResponseWithStreaming(cleanPrompt, tempAiId);
 
-      setMessages((prev) => [...prev, aiMessage]);
       socket.current?.emit("send-message", {
         roomId: convoId,
         senderEmail: "AI",
@@ -979,14 +1115,17 @@ export default function AskDoubtClient() {
         body: JSON.stringify({ convoId }),
       });
     } catch (err) {
-      setError("Something went wrong. Try again.");
-      setMessages((prev) => [
-        ...prev,
-        { role: "bot", text: "⚠️ Server error. Please try again later." },
-      ]);
+      if (err?.name !== "AbortError") {
+        setError("Something went wrong. Try again.");
+        setMessages((prev) => [
+          ...prev,
+          { role: "bot", text: "⚠️ Server error. Please try again later." },
+        ]);
+      }
+    } finally {
+      aiAbortRef.current = null;
+      setLoading(false);
     }
-
-    setLoading(false);
   };
 
   // 2. confirmEditMessage
@@ -1790,6 +1929,15 @@ return (
                       PDF
                     </button>
                     <button
+                      type="button"
+                      onClick={() => setShowStudyTools(true)}
+                      title="Quiz & Flashcards"
+                      className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-2.5 py-1.5 text-sm text-[#3A4A3A] hover:bg-[#EDE7DA] transition-colors bg-[#FDFAF5] cursor-pointer"
+                    >
+                      <GraduationCap size={14} />
+                      <span className="hidden md:inline text-xs font-medium">Study</span>
+                    </button>
+                    <button
                       onClick={() => setShowShare(true)}
                       className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-3 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
                     >
@@ -1798,6 +1946,7 @@ return (
                     </button>
                   </>
                 )}
+                <ThemeToggle />
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent("open-global-search"))}
@@ -1858,7 +2007,13 @@ return (
               <div className="h-full flex flex-col">
 
                 {/* Messages */}
-                <div className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-44">
+                <div
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 220);
+                  }}
+                  className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-44"
+                >
                   {messages.length <= 1 && messages[0]?.role === "system" && (
                     <div className="max-w-2xl mx-auto pt-4 pb-2">
                       <p className="text-xs uppercase tracking-[0.08em] text-[#A09B92] mb-3 flex items-center gap-1.5">
@@ -1953,55 +2108,7 @@ return (
                                 </div>
                               </div>
                             ) : (
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                components={{
-                                  p: ({ children }) => {
-                                    const totalLength = (msg.text || "").length;
-                                    const isShort = msg.role === "user" && totalLength <= 64;
-                                    return <p className={`mb-1 ${isShort ? "text-right" : ""}`}>{children}</p>;
-                                  },
-                                  img: ({ src, alt }) => (
-                                    <img src={src} alt={alt} className="rounded-lg max-w-full h-auto" />
-                                  ),
-                                  a: ({ href, children }) => (
-                                    <a href={href} className="text-[#5C6B5C] underline underline-offset-2">{children}</a>
-                                  ),
-                                  li: ({ children }) => <li>{children}</li>,
-                                  code: ({ inline, children, className }) => {
-                                    const text = Array.isArray(children) ? children.join("") : String(children);
-                                    const isInlineFenced = !inline && !className && !text.includes("\n");
-                                    if (inline || isInlineFenced) {
-                                      return <code className="inline-code">{text}</code>;
-                                    }
-                                    return (
-                                      <div style={{ position: "relative", marginBottom: "1rem" }}>
-                                        <pre className="code-block"><code>{text}</code></pre>
-                                        <div style={{ position: "absolute", top: 8, right: 8, display: "flex", gap: "6px" }}>
-                                          <button onClick={() => handleCopy(text)} title="Copy" className="msg-action" style={{ color: "#D4EDAC" }}><FaCopy /></button>
-                                          <button onClick={() => sendToWhatsApp(text)} title="WhatsApp" className="msg-action" style={{ color: "#4ADE80" }}><FaWhatsapp /></button>
-                                          <button onClick={() => sendToGmail(text)} title="Gmail" className="msg-action">
-                                            <img src="/gmail.png" alt="Gmail" style={{ width: 14, height: 14 }} />
-                                          </button>
-                                        </div>
-                                      </div>
-                                    );
-                                  },
-                                  table: ({ children }) => (
-                                    <div style={{ overflowX: "auto" }}>
-                                      <table className="md-table">{children}</table>
-                                    </div>
-                                  ),
-                                  thead: ({ children }) => <thead>{children}</thead>,
-                                  tbody: ({ children }) => <tbody>{children}</tbody>,
-                                  tr: ({ children }) => <tr>{children}</tr>,
-                                  th: ({ children }) => <th>{children}</th>,
-                                  td: ({ children }) => <td>{children}</td>,
-                                }}
-                                supresshydration
-                              >
-                                {msg.text}
-                              </ReactMarkdown>
+                              <MarkdownRenderer content={msg.text} isMe={msg.role === "user"} />
                             )}
 
                             {fullscreenImage && (
@@ -2036,6 +2143,33 @@ return (
                                   <button onClick={() => speakText(msg.text)} className="msg-action" style={{ color: "#5C6B5C" }}>
                                     {isSpeaking ? (isPaused ? <FaPlay size={11} /> : <FaPause size={11} />) : <FaVolumeUp size={11} />}
                                     {isPaused ? " Resume" : isSpeaking ? " Pause" : " Play"}
+                                  </button>
+                                </>
+                              )}
+                              {msg.id && !String(msg.id).startsWith("temp-") && msg.role !== "system" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setForwardTarget({
+                                        text: msg.text,
+                                        senderLabel: msg.role === "user" ? "You" : "ChatterlyAI",
+                                      })
+                                    }
+                                    className="msg-action"
+                                  >
+                                    <Forward size={11} /> Forward
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleBookmark(msg)}
+                                    className="msg-action"
+                                  >
+                                    <Bookmark
+                                      size={11}
+                                      fill={bookmarkedIds.has(String(msg.id)) ? "currentColor" : "none"}
+                                    />
+                                    {bookmarkedIds.has(String(msg.id)) ? "Saved" : "Save"}
                                   </button>
                                 </>
                               )}
@@ -2087,17 +2221,34 @@ return (
                   ))}
 
                   {loading && (
-                    <div className="flex justify-start">
+                    <div className="flex justify-start items-center gap-3">
                       <div className="bubble-ai px-4 py-2.5 text-sm text-[#A09B92] flex items-center gap-2">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "0ms" }} />
                         <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "150ms" }} />
                         <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "300ms" }} />
                       </div>
+                      <button
+                        type="button"
+                        onClick={stopAiGeneration}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FCEAEA] text-[#B94040] border border-[#F5CACA] text-xs cursor-pointer"
+                      >
+                        <Square size={10} fill="currentColor" /> Stop generating
+                      </button>
                     </div>
                   )}
                   {error && <div className="text-sm text-[#B94040] px-2">{error}</div>}
                   <div ref={messagesEndRef} />
                 </div>
+
+                {showJumpToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+                    className="fixed bottom-28 right-6 z-40 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-xs shadow-lg border-none cursor-pointer hover:bg-[#1C1F1A] transition"
+                  >
+                    <ChevronDown size={14} /> Latest
+                  </button>
+                )}
 
                 {/* ─── INPUT BAR ─── */}
                 <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-40">
@@ -2222,6 +2373,17 @@ return (
             </main>
           </div>
         </div>
+        <StudyToolsModal
+          open={showStudyTools}
+          convoId={convoId}
+          onClose={() => setShowStudyTools(false)}
+        />
+        <ForwardMessageModal
+          open={Boolean(forwardTarget)}
+          messageText={forwardTarget?.text || ""}
+          senderLabel={forwardTarget?.senderLabel}
+          onClose={() => setForwardTarget(null)}
+        />
         <GlobalSearchModal />
       </>
     </Suspense>

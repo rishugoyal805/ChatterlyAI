@@ -110,3 +110,72 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(139, 92, 246, 0.5);
 }
+
+/* Warm-forest dark mode overrides matching ChatterlyAI palette */
+html.dark body {
+  background: #151814 !important;
+  color: #f1ece1 !important;
+}
+
+html.dark [class*="bg-[#F3EDE1]"] {
+  background-color: #151814 !important;
+}
+html.dark [class*="bg-[#FDFAF5]"] {
+  background-color: #1e231d !important;
+}
+html.dark [class*="bg-[#EDE7DA]"] {
+  background-color: #282e26 !important;
+}
+html.dark [class*="bg-[#EDF2EC]"] {
+  background-color: #1e2920 !important;
+}
+html.dark [class*="bg-[#F7F2E8]"] {
+  background-color: #1a1f19 !important;
+}
+html.dark [class*="text-[#1C1F1A]"] {
+  color: #f1ece1 !important;
+}
+html.dark [class*="text-[#4A4540]"] {
+  color: #d3ccc0 !important;
+}
+html.dark [class*="text-[#7A7568]"] {
+  color: #a9a294 !important;
+}
+html.dark [class*="border-[#D6CFBF]"],
+html.dark [class*="border-[#E8E2D6]"],
+html.dark [class*="border-[#B8C7B4]"] {
+  border-color: #343c32 !important;
+}
+html.dark .bubble-friend,
+html.dark .bubble-bot {
+  background: #1e231d !important;
+  border-color: #343c32 !important;
+  color: #f1ece1 !important;
+}
+html.dark .chat-input,
+html.dark .modal-input,
+html.dark .search-input,
+html.dark .rename-input,
+html.dark .edit-textarea {
+  background: #1a1f19 !important;
+  border-color: #343c32 !important;
+  color: #f1ece1 !important;
+}
+html.dark .nav-item.active,
+html.dark .chat-item.selected,
+html.dark .friend-item.selected,
+html.dark .nav-item:hover,
+html.dark .chat-item:hover,
+html.dark .friend-item:hover {
+  background: #282e26 !important;
+  color: #f1ece1 !important;
+}
+html.dark .ctx-menu {
+  background: #1e231d !important;
+  border-color: #343c32 !important;
+}
+html.dark .ctx-btn:hover,
+html.dark .msg-action:hover {
+  background: #282e26 !important;
+  color: #f1ece1 !important;
+}

@@ -15,12 +15,14 @@ import {
   MessageCircleMore,
   Lightbulb,
   LayoutDashboard,
+  Ban,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Lock } from "lucide-react";
 import { getSession } from "next-auth/react";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
+import ThemeToggle from "@/components/ThemeToggle";
 
 // Reusable password rule component
 const PasswordCheck = ({ label, valid }) => (
@@ -50,6 +52,35 @@ export default function ProfilePage() {
   const router = useRouter();
   const [user, setUser] = useState({ name: "", image: "" });
   const [hasPassword, setHasPassword] = useState(true);
+  const [blockedUsers, setBlockedUsers] = useState([]);
+
+  const fetchBlockedUsers = async () => {
+    try {
+      const res = await fetch("/api/friends/block");
+      if (res.ok) {
+        const data = await res.json();
+        setBlockedUsers(Array.isArray(data.blockedUsers) ? data.blockedUsers : []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUnblock = async (targetEmail) => {
+    try {
+      const res = await fetch("/api/friends/block", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetEmail, action: "unblock" }),
+      });
+      if (res.ok) {
+        setBlockedUsers((prev) => prev.filter((e) => e !== targetEmail));
+        setSuccess(`Unblocked ${targetEmail}.`);
+      }
+    } catch {
+      setError("Failed to unblock user.");
+    }
+  };
 
   useEffect(() => {
     fetchProfile();
@@ -86,6 +117,7 @@ export default function ProfilePage() {
           setHasPassword(data.hasPassword);
         }
       }
+      await fetchBlockedUsers();
     } catch (error) {
       console.error("Error fetching profile:", error);
     } finally {
@@ -283,17 +315,20 @@ return (
             <h1 className="serif text-[1.2rem] text-[#1C1F1A] tracking-tight">Profile</h1>
           </div>
 
-          <Link href="/profile">
-            <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
-              {user?.image ? (
-                <img src={user.image} alt="User" className="w-full h-full object-cover" />
-              ) : (
-                <div className="w-full h-full bg-[#3A4A3A] flex items-center justify-center">
-                  <User size={14} className="text-[#F3EDE1]" />
-                </div>
-              )}
-            </div>
-          </Link>
+          <div className="flex items-center gap-2.5">
+            <ThemeToggle />
+            <Link href="/profile">
+              <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
+                {user?.image ? (
+                  <img src={user.image} alt="User" className="w-full h-full object-cover" />
+                ) : (
+                  <div className="w-full h-full bg-[#3A4A3A] flex items-center justify-center">
+                    <User size={14} className="text-[#F3EDE1]" />
+                  </div>
+                )}
+              </div>
+            </Link>
+          </div>
         </header>
 
         {/* Content */}
@@ -468,6 +503,37 @@ return (
                   )}
                 </button>
               </form>
+            )}
+          </div>
+
+          {/* Blocked users management */}
+          <div className="bg-[#FDFAF5] border border-[#D6CFBF] rounded-xl p-6 md:p-8 mt-6">
+            <h2 className="serif text-[1.1rem] text-[#1C1F1A] flex items-center gap-2 mb-1">
+              <Ban size={15} className="text-[#B94040]" /> Blocked Users ({blockedUsers.length})
+            </h2>
+            <p className="text-xs text-[#7A7568] mb-4">
+              Blocked users cannot send you friend requests until unblocked.
+            </p>
+            {blockedUsers.length === 0 ? (
+              <p className="text-xs text-[#A09B92]">No blocked users.</p>
+            ) : (
+              <div className="space-y-2">
+                {blockedUsers.map((email) => (
+                  <div
+                    key={email}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F3EDE1] border border-[#E8E2D6]"
+                  >
+                    <span className="text-xs text-[#1C1F1A] truncate">{email}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleUnblock(email)}
+                      className="px-2.5 py-1 rounded-md bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer"
+                    >
+                      Unblock
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </main>

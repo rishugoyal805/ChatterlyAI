@@ -19,12 +19,19 @@ import {
   MessageCircleMore,
   ChevronRight,
   Users,
+  Bookmark,
+  Trash2,
+  Copy,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { getSession } from "next-auth/react";
+import { toast } from "sonner";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
+import ThemeToggle from "@/components/ThemeToggle";
+import ActivityChart from "@/components/dashboard/ActivityChart";
+import { copyToClipboard } from "@/lib/clipboard";
 
 export default function Dashboard() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -67,23 +74,44 @@ export default function Dashboard() {
 
   const [friends, setFriends] = useState([]);
   const [aiChats, setAiChats] = useState([]);
+  const [bookmarks, setBookmarks] = useState([]);
+  const [analytics, setAnalytics] = useState(null);
 
   const loadAllLists = async () => {
     if (!userEmail) return;
 
     try {
-      // --- Load Friends ---
-      const fRes = await fetch(`/api/get-friends?email=${userEmail}`);
-      const fData = await fRes.json();
-
-      // --- Load AI Chats ---
-      const cRes = await fetch(`/api/fetch-ai-chats`);
-      const cData = await cRes.json();
+      const [fRes, cRes, bRes, aRes] = await Promise.all([
+        fetch(`/api/get-friends?email=${userEmail}`),
+        fetch(`/api/fetch-ai-chats`),
+        fetch(`/api/bookmarks`),
+        fetch(`/api/analytics`),
+      ]);
+      const [fData, cData, bData, aData] = await Promise.all([
+        fRes.json(),
+        cRes.json(),
+        bRes.ok ? bRes.json() : { bookmarks: [] },
+        aRes.ok ? aRes.json() : null,
+      ]);
 
       setFriends(fData.friends || []);
       setAiChats(cData.chats || []);
+      setBookmarks(bData.bookmarks || []);
+      if (aData && !aData.message) setAnalytics(aData);
     } catch (err) {
       console.error("Error loading lists:", err);
+    }
+  };
+
+  const handleRemoveBookmark = async (id) => {
+    try {
+      const res = await fetch(`/api/bookmarks?id=${id}`, { method: "DELETE" });
+      if (res.ok) {
+        setBookmarks((prev) => prev.filter((b) => String(b._id) !== String(id)));
+        toast.success("Removed saved note.");
+      }
+    } catch {
+      toast.error("Could not remove note.");
     }
   };
 
@@ -340,12 +368,77 @@ return (
                 <span>Search</span>
                 <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-[#F3EDE1] border border-[#E8E2D6] text-[#7A7568]">Ctrl+K</kbd>
               </button>
+              <ThemeToggle />
               <NotificationBell onFriendAccepted={() => loadAllLists()} />
               <Link href="/profile">
                 <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
                   {user?.image ? (
                     <img src={user.image} alt="User" className="w-full h-full object-cover" />
-                  ) : (
+                  ) : activeTab === "notes" ? (
+              <div className="space-y-3">
+                {bookmarks.length === 0 && (
+                  <p className="text-sm text-[#C4BDB0] py-4">
+                    No saved notes yet. Click Save on any message in AI Chatbot or Friend Chat!
+                  </p>
+                )}
+                {bookmarks.map((note) => (
+                  <div
+                    key={note._id}
+                    className="p-4 rounded-xl bg-[#FDFAF5] border border-[#E8E2D6] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1C1F1A] truncate">
+                          {note.title} · <span className="font-normal text-[#7A7568]">{note.senderLabel}</span>
+                        </p>
+                        <p className="text-[11px] text-[#A09B92]">
+                          {new Date(note.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyToClipboard(note.text);
+                            if (ok) toast.success("Copied note!");
+                          }}
+                          className="p-1.5 rounded-md bg-[#F3EDE1] text-[#4A4540] border-none cursor-pointer hover:bg-[#EDE7DA]"
+                          title="Copy"
+                        >
+                          <Copy size={12} />
+                        </button>
+                        {note.contextId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              router.push(
+                                note.source === "ai"
+                                  ? `/ask-doubt?convoId=${note.contextId}`
+                                  : `/chat?chatboxId=${note.contextId}`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-md bg-[#3A4A3A] text-[#FDFAF5] text-[11px] border-none cursor-pointer"
+                          >
+                            Open
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBookmark(note._id)}
+                          className="p-1.5 rounded-md bg-[#FCEAEA] text-[#B94040] border-none cursor-pointer"
+                          title="Remove"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-[#4A4540] whitespace-pre-wrap line-clamp-4">
+                      {note.text}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
                     <div className="w-full h-full bg-[#3A4A3A] flex items-center justify-center">
                       <User size={14} className="text-[#F3EDE1]" />
                     </div>
@@ -400,8 +493,10 @@ return (
               </Link>
             </div>
 
+            <ActivityChart analytics={analytics} />
+
             {/* Tabs */}
-            <div className="tab-bar mb-5">
+            <div className="tab-bar mb-5 flex-wrap">
               <button
                 onClick={() => setActiveTab("friends")}
                 className={`tab-btn ${activeTab === "friends" ? "active" : ""}`}
@@ -413,6 +508,12 @@ return (
                 className={`tab-btn ${activeTab === "ai" ? "active" : ""}`}
               >
                 <Sparkles size={14} /> AI Chats
+              </button>
+              <button
+                onClick={() => setActiveTab("notes")}
+                className={`tab-btn ${activeTab === "notes" ? "active" : ""}`}
+              >
+                <Bookmark size={14} /> Saved Notes ({bookmarks.length})
               </button>
               <button
                 onClick={() => setActiveTab("search")}
@@ -501,6 +602,70 @@ return (
                       <p className="text-xs text-[#C4BDB0]">{new Date(c.lastModified).toLocaleDateString()}</p>
                       <ChevronRight size={16} className="item-chevron" />
                     </div>
+                  </div>
+                ))}
+              </div>
+            ) : activeTab === "notes" ? (
+              <div className="space-y-3">
+                {bookmarks.length === 0 && (
+                  <p className="text-sm text-[#C4BDB0] py-4">
+                    No saved notes yet. Click Save on any message in AI Chatbot or Friend Chat!
+                  </p>
+                )}
+                {bookmarks.map((note) => (
+                  <div
+                    key={note._id}
+                    className="p-4 rounded-xl bg-[#FDFAF5] border border-[#E8E2D6] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1C1F1A] truncate">
+                          {note.title} · <span className="font-normal text-[#7A7568]">{note.senderLabel}</span>
+                        </p>
+                        <p className="text-[11px] text-[#A09B92]">
+                          {new Date(note.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyToClipboard(note.text);
+                            if (ok) toast.success("Copied note!");
+                          }}
+                          className="p-1.5 rounded-md bg-[#F3EDE1] text-[#4A4540] border-none cursor-pointer hover:bg-[#EDE7DA]"
+                          title="Copy"
+                        >
+                          <Copy size={12} />
+                        </button>
+                        {note.contextId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              router.push(
+                                note.source === "ai"
+                                  ? `/ask-doubt?convoId=${note.contextId}`
+                                  : `/chat?chatboxId=${note.contextId}`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-md bg-[#3A4A3A] text-[#FDFAF5] text-[11px] border-none cursor-pointer"
+                          >
+                            Open
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBookmark(note._id)}
+                          className="p-1.5 rounded-md bg-[#FCEAEA] text-[#B94040] border-none cursor-pointer"
+                          title="Remove"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-[#4A4540] whitespace-pre-wrap line-clamp-4">
+                      {note.text}
+                    </p>
                   </div>
                 ))}
               </div>

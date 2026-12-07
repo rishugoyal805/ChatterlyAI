@@ -5,6 +5,7 @@ import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
+import ThemeToggle from "@/components/ThemeToggle";
 
 export default function LoginPage() {
   const [formData, setFormData] = useState({
@@ -276,13 +277,16 @@ return (
         <div className="w-full max-w-[420px]">
 
           {/* Back */}
-          <Link
-            href="/"
-            className="back-link inline-flex items-center gap-1.5 text-sm text-[#7A7568] mb-6 no-underline transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to home
-          </Link>
+          <div className="flex items-center justify-between mb-6">
+            <Link
+              href="/"
+              className="back-link inline-flex items-center gap-1.5 text-sm text-[#7A7568] no-underline transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to home
+            </Link>
+            <ThemeToggle />
+          </div>
 
           {/* Card */}
           <div className="bg-[#FDFAF5] border border-[#D6CFBF] rounded-2xl p-8 shadow-sm">
@@ -356,9 +360,14 @@ return (
               </div>
 
               <div>
-                <label htmlFor="password" className="block text-sm font-medium text-[#1C1F1A] mb-1.5">
-                  Password
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="password" className="block text-sm font-medium text-[#1C1F1A]">
+                    Password
+                  </label>
+                  <Link href="/forgot-password" className="link-sage text-xs text-[#5C6B5C] no-underline">
+                    Forgot password?
+                  </Link>
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? "text" : "password"}

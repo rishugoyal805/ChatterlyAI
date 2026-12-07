@@ -22,20 +22,39 @@ import {
   Sparkles,
   Search,
   Users,
+  Bookmark,
+  Forward,
+  Volume2,
+  VolumeX,
+  BellRing,
+  BellOff,
+  Ban,
+  UserMinus,
+  ChevronDown,
+  Square,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
 import AddFriendModal from "@/components/chat/AddFriendModal";
 import AddMemberModal from "@/components/chat/AddMemberModal";
 import DeleteChatModal from "@/components/chat/DeleteChatModal";
+import GroupMembersDrawer from "@/components/chat/GroupMembersDrawer";
+import ForwardMessageModal from "@/components/ForwardMessageModal";
+import MarkdownRenderer from "@/components/MarkdownRenderer";
+import ThemeToggle from "@/components/ThemeToggle";
+import {
+  playNotificationChime,
+  requestDesktopPermission,
+  showDesktopNotification,
+  speakText,
+  stopSpeaking,
+} from "@/lib/browser-notify";
 import { Mic, MicOff } from "lucide-react";
 import { TiPinOutline } from "react-icons/ti";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { io } from "socket.io-client";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { FaCopy, FaWhatsapp, FaEnvelope } from "react-icons/fa";
+import { FaCopy } from "react-icons/fa";
 import { MdDelete } from "react-icons/md";
 import { RiEditLine } from "react-icons/ri";
 import { getSession } from "next-auth/react";
@@ -125,8 +144,22 @@ function ChatPageInner() {
   const [reactPickerId, setReactPickerId] = useState(null);
   const [typingUsers, setTypingUsers] = useState([]);
   const [isAiThinking, setIsAiThinking] = useState(false);
+  const [showGroupDrawer, setShowGroupDrawer] = useState(false);
+  const [forwardTarget, setForwardTarget] = useState(null);
+  const [bookmarkedIds, setBookmarkedIds] = useState(new Set());
+  const [firstUnreadIdx, setFirstUnreadIdx] = useState(null);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [alertsEnabled, setAlertsEnabled] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState(null);
   const lastTypingSentRef = useRef(0);
   const editingIndexRef = useRef(null);
+  const activeChatboxIdRef = useRef(chatboxId);
+  const messagesMutationEpochRef = useRef(0);
+  const inFlightMutationsRef = useRef(0);
+  const messagesContainerRef = useRef(null);
+  const aiAbortRef = useRef(null);
+  const friendsRef = useRef([]);
+  const alertsEnabledRef = useRef(false);
   const prevScrollMetaRef = useRef({ chatboxId: null, count: 0 });
   const seenRequestIdsRef = useRef(null);
   const REACTION_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉"];
@@ -149,6 +182,53 @@ function ChatPageInner() {
     };
     fetchSession();
   }, []);
+
+  useEffect(() => {
+    friendsRef.current = friends;
+  }, [friends]);
+
+  useEffect(() => {
+    alertsEnabledRef.current = alertsEnabled;
+  }, [alertsEnabled]);
+
+  useEffect(() => {
+    try {
+      setAlertsEnabled(localStorage.getItem("chatterly_chat_alerts") === "true");
+    } catch {
+      // ignore
+    }
+    fetch("/api/bookmarks")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.bookmarks)) {
+          setBookmarkedIds(
+            new Set(
+              data.bookmarks
+                .filter((b) => b.source === "friend")
+                .map((b) => String(b.messageId))
+            )
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const toggleAlerts = async () => {
+    const next = !alertsEnabled;
+    if (next) {
+      await requestDesktopPermission();
+      playNotificationChime();
+      toast.success("Chat sound & desktop alerts enabled.");
+    } else {
+      toast.info("Chat alerts muted.");
+    }
+    setAlertsEnabled(next);
+    try {
+      localStorage.setItem("chatterly_chat_alerts", next ? "true" : "false");
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -257,16 +337,28 @@ function ChatPageInner() {
 
     const pollTypingAndReceipts = async () => {
       if (document.visibilityState !== "visible") return;
+      if (inFlightMutationsRef.current > 0 || editingIndexRef.current !== null) {
+        return;
+      }
+      const polledChatboxId = chatboxId;
+      const pollEpoch = messagesMutationEpochRef.current;
+
       try {
         const [tRes, cbRes] = await Promise.all([
-          fetch(`/api/typing?chatboxId=${chatboxId}`),
-          fetch(`/api/get-chatbox?chatbox_id=${chatboxId}`),
+          fetch(`/api/typing?chatboxId=${polledChatboxId}`),
+          fetch(`/api/get-chatbox?chatbox_id=${polledChatboxId}`),
         ]);
-        if (tRes.ok) {
+        if (tRes.ok && activeChatboxIdRef.current === polledChatboxId) {
           const tData = await tRes.json();
           setTypingUsers(tData.typingUsers || []);
         }
-        if (cbRes.ok && editingIndexRef.current === null) {
+        if (
+          cbRes.ok &&
+          editingIndexRef.current === null &&
+          inFlightMutationsRef.current === 0 &&
+          pollEpoch === messagesMutationEpochRef.current &&
+          activeChatboxIdRef.current === polledChatboxId
+        ) {
           const cbData = await cbRes.json();
           const ids = cbData?.chatbox?.messages || [];
           if (ids.length > 0) {
@@ -275,26 +367,39 @@ function ChatPageInner() {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ messageIds: ids }),
             });
-            if (mRes.ok) {
+            if (
+              mRes.ok &&
+              editingIndexRef.current === null &&
+              inFlightMutationsRef.current === 0 &&
+              pollEpoch === messagesMutationEpochRef.current &&
+              activeChatboxIdRef.current === polledChatboxId
+            ) {
               const mData = await mRes.json();
               if (Array.isArray(mData?.messages)) {
                 setMessages((prev) => {
                   const next = mData.messages;
+                  const pendingOptimistic = prev.filter((m) =>
+                    String(m?._id || "").startsWith("temp-")
+                  );
+                  const merged =
+                    pendingOptimistic.length > 0
+                      ? [...next, ...pendingOptimistic]
+                      : next;
                   if (
-                    prev.length === next.length &&
+                    prev.length === merged.length &&
                     prev.every(
                       (m, i) =>
-                        String(m._id) === String(next[i]?._id) &&
-                        m.text === next[i]?.text &&
+                        String(m._id) === String(merged[i]?._id) &&
+                        m.text === merged[i]?.text &&
                         JSON.stringify(m.readBy || []) ===
-                          JSON.stringify(next[i]?.readBy || []) &&
+                          JSON.stringify(merged[i]?.readBy || []) &&
                         JSON.stringify(m.reactions || []) ===
-                          JSON.stringify(next[i]?.reactions || [])
+                          JSON.stringify(merged[i]?.reactions || [])
                     )
                   ) {
                     return prev;
                   }
-                  return next;
+                  return merged;
                 });
 
                 const hasUnreadFromOther = mData.messages.some(
@@ -309,11 +414,11 @@ function ChatPageInner() {
                   fetch("/api/mark-read", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ chatboxId }),
+                    body: JSON.stringify({ chatboxId: polledChatboxId }),
                   })
                     .then(() => {
                       socket.current?.emit("messages-read", {
-                        roomId: chatboxId,
+                        roomId: polledChatboxId,
                         readerEmail: userEmail,
                       });
                     })
@@ -321,8 +426,18 @@ function ChatPageInner() {
                 }
               }
             }
-          } else {
-            setMessages((prev) => (prev.length === 0 ? prev : []));
+          } else if (
+            inFlightMutationsRef.current === 0 &&
+            pollEpoch === messagesMutationEpochRef.current &&
+            activeChatboxIdRef.current === polledChatboxId
+          ) {
+            setMessages((prev) =>
+              prev.some((m) => String(m?._id || "").startsWith("temp-"))
+                ? prev
+                : prev.length === 0
+                  ? prev
+                  : []
+            );
           }
         }
       } catch {
@@ -492,8 +607,8 @@ function ChatPageInner() {
         });
       });
 
-      if (chatboxId) {
-        socket.current.emit("join-chat-room", chatboxId);
+      if (activeChatboxIdRef.current) {
+        socket.current.emit("join-chat-room", activeChatboxIdRef.current);
       }
       socket.current.on("chat-created", async (payload) => {
         if (payload?.chatbox?.type === "friend-request") {
@@ -506,7 +621,7 @@ function ChatPageInner() {
 
       socket.current.on("chat-deleted", ({ chatboxId: deletedId }) => {
         setFriends((prev) => prev.filter((f) => f.chatbox_id !== deletedId));
-        if (String(chatboxId) === String(deletedId)) {
+        if (String(activeChatboxIdRef.current) === String(deletedId)) {
           setSelectedFriend(null);
           setMessages([]);
         }
@@ -515,8 +630,9 @@ function ChatPageInner() {
 
     // Real-time typing indicator
     socket.current.on("typing", ({ chatboxId: typingRoomId, senderEmail, isTyping: active }) => {
+      const currentRoomId = activeChatboxIdRef.current;
       if (!senderEmail || senderEmail === userEmail) return;
-      if (typingRoomId && String(typingRoomId) !== String(chatboxId)) return;
+      if (typingRoomId && String(typingRoomId) !== String(currentRoomId)) return;
       setTypingUsers((prev) => {
         if (active) {
           return prev.includes(senderEmail) ? prev : [...prev, senderEmail];
@@ -528,6 +644,7 @@ function ChatPageInner() {
     // Real-time reaction updates
     socket.current.on("message-reacted", ({ messageId, reactions }) => {
       if (!messageId) return;
+      messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.map((m) =>
           String(m._id) === String(messageId)
@@ -539,8 +656,10 @@ function ChatPageInner() {
 
     // Real-time read receipts
     socket.current.on("messages-read", ({ chatboxId: readRoomId, readerEmail }) => {
+      const currentRoomId = activeChatboxIdRef.current;
       if (!readerEmail || readerEmail === userEmail) return;
-      if (readRoomId && String(readRoomId) !== String(chatboxId)) return;
+      if (readRoomId && String(readRoomId) !== String(currentRoomId)) return;
+      messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.map((m) => {
           if (m.senderEmail !== userEmail) return m;
@@ -555,6 +674,7 @@ function ChatPageInner() {
 
     // 🟢 Message edited
     socket.current.on("message-edited", ({ messageId, newText }) => {
+      messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.map((msg) =>
           String(msg._id) === String(messageId) ? { ...msg, text: newText } : msg
@@ -564,12 +684,16 @@ function ChatPageInner() {
 
     // 🔴 Message deleted
     socket.current.on("message-deleted", ({ messageId }) => {
+      messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.filter((msg) => String(msg._id) !== String(messageId))
       );
     });
 
     socket.current.on("receive-message", (message) => {
+      const currentRoomId = activeChatboxIdRef.current;
+      const incomingRoomId = message?.chatboxId || message?.roomId;
+
       if (
         (message?.senderEmail === userEmail || message?.senderEmail === "AI") &&
         pendingSentMessagesRef.current.length > 0
@@ -585,36 +709,63 @@ function ChatPageInner() {
         }
       }
 
-      setMessages((prev) => {
-        if (
-          message?._id &&
-          prev.some((m) => String(m._id) === String(message._id))
-        ) {
-          return prev;
-        }
-        return [...prev, message];
-      });
+      if (!incomingRoomId || String(incomingRoomId) === String(currentRoomId)) {
+        messagesMutationEpochRef.current += 1;
+        setMessages((prev) => {
+          if (
+            message?._id &&
+            prev.some((m) => String(m._id) === String(message._id))
+          ) {
+            return prev;
+          }
+          return [...prev, message];
+        });
+      }
 
-      if (chatboxId && message?.chatboxId === chatboxId) {
+      if (currentRoomId && String(incomingRoomId) === String(currentRoomId)) {
         fetch("/api/mark-read", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chatboxId }),
+          body: JSON.stringify({ chatboxId: currentRoomId }),
         })
           .then(() => {
             socket.current?.emit("messages-read", {
-              roomId: chatboxId,
+              roomId: currentRoomId,
               readerEmail: userEmail,
             });
           })
           .catch(() => {});
       }
 
+      const targetChatMeta = friendsRef.current.find(
+        (f) => String(f.chatbox_id) === String(incomingRoomId)
+      );
+      if (
+        message?.senderEmail &&
+        message.senderEmail !== userEmail &&
+        alertsEnabledRef.current &&
+        !targetChatMeta?.muted
+      ) {
+        playNotificationChime();
+        if (
+          document.visibilityState !== "visible" ||
+          String(incomingRoomId) !== String(currentRoomId)
+        ) {
+          showDesktopNotification(
+            targetChatMeta?.name || message.senderEmail,
+            message.text,
+            () => {
+              if (targetChatMeta) handleFriendSelect(targetChatMeta);
+            }
+          );
+        }
+      }
+
       // Dynamically reorder the friends list
       setFriends((prevFriends) => {
         const updated = prevFriends.map((f) => {
-          if (f.chatbox_id === message.chatboxId) {
-            const isOpen = f.chatbox_id === chatboxId;
+          if (f.chatbox_id === incomingRoomId) {
+            const isOpen = String(f.chatbox_id) === String(currentRoomId);
             return {
               ...f,
               lastModified: new Date().toISOString(),
@@ -630,7 +781,7 @@ function ChatPageInner() {
           return a.pinned ? -1 : 1; // keep pinned on top
         });
 
-        setUpdatedChatboxId(message.chatboxId);
+        setUpdatedChatboxId(incomingRoomId);
         setTimeout(() => setUpdatedChatboxId(null), 800); // reset after animation
 
         return sorted;
@@ -651,7 +802,14 @@ function ChatPageInner() {
       socket.current?.disconnect();
       socket.current = null;
     };
-  }, [userEmail, chatboxId]);
+  }, [userEmail]);
+
+  useEffect(() => {
+    activeChatboxIdRef.current = chatboxId;
+    if (chatboxId) {
+      socket.current?.emit("join-chat-room", chatboxId);
+    }
+  }, [chatboxId]);
 
   // ✅ Function to handle save after editing friend name inline
   const handleEditChatName = async (friendId) => {
@@ -963,8 +1121,12 @@ function ChatPageInner() {
 
   const handleFriendSelect = async (friend) => {
     setSelectedFriend(friend);
+    activeChatboxIdRef.current = friend.chatbox_id;
+    messagesMutationEpochRef.current += 1;
     socket.current?.emit("join-chat-room", friend.chatbox_id);
-    router.replace(`/chat?chatboxId=${friend.chatbox_id}`);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `/chat?chatboxId=${friend.chatbox_id}`);
+    }
 
     // Step 1: Fetch chatbox details
     const res = await fetch(`/api/get-chatbox?chatbox_id=${friend.chatbox_id}`);
@@ -988,7 +1150,19 @@ function ChatPageInner() {
       ? msgData.messages
       : [];
 
+    if (String(activeChatboxIdRef.current) !== String(friend.chatbox_id)) {
+      return;
+    }
+
     // Step 3: Update state
+    const unreadIdx = fullMessages.findIndex(
+      (m) =>
+        m.senderEmail?.toLowerCase() !== userEmail?.toLowerCase() &&
+        (!Array.isArray(m.readBy) ||
+          !m.readBy.some((e) => e?.toLowerCase() === userEmail?.toLowerCase()))
+    );
+    setFirstUnreadIdx(unreadIdx !== -1 ? unreadIdx : null);
+    messagesMutationEpochRef.current += 1;
     setChatboxId(data.chatbox._id);
     setMessages(fullMessages);
     setReplyingTo(null);
@@ -1087,10 +1261,16 @@ function ChatPageInner() {
     insertAfterId = null,
   }) => {
     setIsAiThinking(true);
+    inFlightMutationsRef.current += 1;
+    messagesMutationEpochRef.current += 1;
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+
     try {
       const aiRes = await fetch("/api/chat-ai-mention", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           roomId: chatboxId,
           prompt,
@@ -1105,6 +1285,7 @@ function ChatPageInner() {
           roomId: chatboxId,
           chatboxId,
         };
+        messagesMutationEpochRef.current += 1;
         if (aiData.replaced && replaceMessageId) {
           setMessages((prev) => {
             const existingIdx = prev.findIndex(
@@ -1143,19 +1324,166 @@ function ChatPageInner() {
       } else {
         toast.error(aiData.error || "AI could not respond.");
       }
-    } catch {
-      toast.error("AI mention failed.");
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        toast.error("AI mention failed.");
+      }
     } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
       setIsAiThinking(false);
     }
   };
 
+  const stopAiGeneration = () => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setIsAiThinking(false);
+    toast.info("Stopped AI response.");
+  };
+
+  const handleToggleMute = async (frnd) => {
+    const nextMuted = !frnd.muted;
+    try {
+      const res = await fetch("/api/chatboxes/mute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatboxId: frnd.chatbox_id, mute: nextMuted }),
+      });
+      if (res.ok) {
+        setFriends((prev) =>
+          prev.map((f) =>
+            f.chatbox_id === frnd.chatbox_id ? { ...f, muted: nextMuted } : f
+          )
+        );
+        toast.success(nextMuted ? "Chat muted." : "Chat unmuted.");
+      }
+    } catch {
+      toast.error("Could not update mute setting.");
+    } finally {
+      setMenuOpenId(null);
+    }
+  };
+
+  const handleUnfriendOrBlock = async (frnd, action) => {
+    try {
+      const res = await fetch("/api/friends/block", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetEmail: frnd.email,
+          chatboxId: frnd.chatbox_id,
+          action,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "Action failed.");
+        return;
+      }
+      setFriends((prev) => prev.filter((f) => f.chatbox_id !== frnd.chatbox_id));
+      if (String(chatboxId) === String(frnd.chatbox_id)) {
+        setSelectedFriend(null);
+        setChatboxId(null);
+        setMessages([]);
+      }
+      toast.success(action === "block" ? `Blocked ${frnd.name || frnd.email}.` : `Unfriended ${frnd.name || frnd.email}.`);
+    } catch {
+      toast.error("Something went wrong.");
+    } finally {
+      setMenuOpenId(null);
+    }
+  };
+
+  const handleToggleBookmark = async (msg) => {
+    if (!msg?._id || String(msg._id).startsWith("temp-")) return;
+    const msgIdStr = String(msg._id);
+    try {
+      const res = await fetch("/api/bookmarks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "friend",
+          messageId: msgIdStr,
+          contextId: chatboxId,
+          title: selectedFriend?.name || selectedFriend?.email || "Friend Chat",
+          senderLabel:
+            msg.senderEmail === "AI" || msg.isAI
+              ? "ChatterlyAI"
+              : msg.senderEmail,
+          text: msg.text,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setBookmarkedIds((prev) => {
+          const next = new Set(prev);
+          if (data.bookmarked) next.add(msgIdStr);
+          else next.delete(msgIdStr);
+          return next;
+        });
+        toast.success(data.bookmarked ? "Saved to Notes!" : "Removed from Saved Notes.");
+      }
+    } catch {
+      toast.error("Failed to save note.");
+    }
+  };
+
+  const handleToggleSpeak = (msg) => {
+    const idStr = String(msg._id || msg.text);
+    if (speakingMsgId === idStr) {
+      stopSpeaking();
+      setSpeakingMsgId(null);
+      return;
+    }
+    const ok = speakText(msg.text, () => setSpeakingMsgId(null));
+    if (ok) setSpeakingMsgId(idStr);
+    else toast.error("Read aloud is not supported in this browser.");
+  };
+
   const sendMessage = async () => {
     const sentText = input;
-    if (!sentText.trim() || !chatboxId || !userEmail) return;
+    const targetRoomId = chatboxId;
+    if (!sentText.trim() || !targetRoomId || !userEmail) return;
     const currentReply = replyingTo;
 
     notifyTyping(false);
+
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const optimisticMessage = {
+      _id: tempId,
+      senderEmail: userEmail,
+      roomId: targetRoomId,
+      chatboxId: targetRoomId,
+      text: sentText,
+      timestamp: nowIso,
+      readBy: [userEmail],
+      replyTo: currentReply,
+      reactions: [],
+    };
+
+    messagesMutationEpochRef.current += 1;
+    inFlightMutationsRef.current += 1;
+
+    setMessages((prev) => [...prev, optimisticMessage]);
+    setInput("");
+    if (inputRef.current) {
+      inputRef.current.style.height = "auto";
+    }
+    setReplyingTo(null);
+    setFriends((prevFriends) => {
+      const updated = prevFriends.map((f) =>
+        f.chatbox_id === targetRoomId ? { ...f, lastModified: nowIso } : f
+      );
+      return [...updated].sort((a, b) => {
+        if (a.pinned && !b.pinned) return -1;
+        if (!a.pinned && b.pinned) return 1;
+        return new Date(b.lastModified) - new Date(a.lastModified);
+      });
+    });
 
     try {
       const res = await fetch("/api/send-message", {
@@ -1163,7 +1491,7 @@ function ChatPageInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           senderEmail: userEmail,
-          roomId: chatboxId,
+          roomId: targetRoomId,
           text: sentText,
           replyTo: currentReply,
         }),
@@ -1172,38 +1500,19 @@ function ChatPageInner() {
       const result = await res.json();
       if (res.ok && result.success) {
         const savedMessage = {
+          ...optimisticMessage,
           _id: result.messageId,
-          senderEmail: userEmail,
-          roomId: chatboxId,
-          chatboxId,
-          text: sentText,
-          timestamp: new Date().toISOString(),
-          readBy: [userEmail],
-          replyTo: currentReply,
-          reactions: [],
         };
 
+        messagesMutationEpochRef.current += 1;
         pendingSentMessagesRef.current.push({
           _id: String(result.messageId),
           text: sentText,
         });
-        setMessages((prev) => [...prev, savedMessage]);
+        setMessages((prev) =>
+          prev.map((m) => (String(m._id) === tempId ? savedMessage : m))
+        );
         socket.current?.emit("send-message", savedMessage);
-        setInput("");
-        setReplyingTo(null);
-        setFriends((prevFriends) => {
-          const updated = prevFriends.map((f) =>
-            f.chatbox_id === chatboxId
-              ? { ...f, lastModified: new Date().toISOString() }
-              : f
-          );
-
-          return [...updated].sort((a, b) => {
-            if (a.pinned && !b.pinned) return -1;
-            if (!a.pinned && b.pinned) return 1;
-            return new Date(b.lastModified) - new Date(a.lastModified);
-          });
-        });
 
         // Handle @ai mention inside friend chat
         const aiMentionMatch = sentText.trim().match(/^@ai[\s:,-]+([\s\S]+)/i);
@@ -1218,10 +1527,16 @@ function ChatPageInner() {
           });
         }
       } else {
+        setMessages((prev) => prev.filter((m) => String(m._id) !== tempId));
+        setInput((prev) => (prev ? prev : sentText));
         toast.error(result.error || "Failed to send message.");
       }
     } catch {
+      setMessages((prev) => prev.filter((m) => String(m._id) !== tempId));
+      setInput((prev) => (prev ? prev : sentText));
       toast.error("Failed to send message.");
+    } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
     }
   };
 
@@ -1260,7 +1575,9 @@ function ChatPageInner() {
   };
 
   const resolveMessageId = async (index, currentMsg) => {
-    if (currentMsg?._id) return currentMsg._id;
+    if (currentMsg?._id && !String(currentMsg._id).startsWith("temp-")) {
+      return currentMsg._id;
+    }
     if (!chatboxId) return null;
 
     const cbRes = await fetch(`/api/get-chatbox?chatbox_id=${chatboxId}`);
@@ -1294,10 +1611,23 @@ function ChatPageInner() {
 
     const targetIndex = editingIndex;
     const updatedMsg = messages[targetIndex];
+    const previousText = updatedMsg?.text;
+
+    messagesMutationEpochRef.current += 1;
+    inFlightMutationsRef.current += 1;
+
+    setMessages((prev) =>
+      prev.map((m, i) => (i === targetIndex ? { ...m, text: trimmedText } : m))
+    );
+    setEditingIndex(null);
+    setEditingText("");
 
     try {
       const targetId = await resolveMessageId(targetIndex, updatedMsg);
       if (!targetId) {
+        setMessages((prev) =>
+          prev.map((m, i) => (i === targetIndex ? { ...m, text: previousText } : m))
+        );
         toast.error("Could not find message ID. Please refresh and try again.");
         return;
       }
@@ -1314,13 +1644,12 @@ function ChatPageInner() {
       const result = await res.json();
 
       if (res.ok && result.success) {
+        messagesMutationEpochRef.current += 1;
         setMessages((prev) =>
           prev.map((m, i) =>
             i === targetIndex ? { ...m, _id: targetId, text: trimmedText } : m
           )
         );
-        setEditingIndex(null);
-        setEditingText("");
 
         socket.current?.emit("edit-message", {
           messageId: targetId,
@@ -1363,19 +1692,34 @@ function ChatPageInner() {
           });
         }
       } else {
+        setMessages((prev) =>
+          prev.map((m, i) => (i === targetIndex ? { ...m, text: previousText } : m))
+        );
         toast.error(result.error || "Failed to edit message.");
       }
     } catch {
+      setMessages((prev) =>
+        prev.map((m, i) => (i === targetIndex ? { ...m, text: previousText } : m))
+      );
       toast.error("Failed to edit message.");
+    } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
     }
   };
 
   const handleDeleteMessage = async (index) => {
     const msg = messages[index];
+    if (!msg) return;
+    const previousMessages = messages;
+
+    messagesMutationEpochRef.current += 1;
+    inFlightMutationsRef.current += 1;
+    setMessages((prev) => prev.filter((_, i) => i !== index));
 
     try {
       const targetId = await resolveMessageId(index, msg);
       if (!targetId) {
+        setMessages(previousMessages);
         toast.error("Could not find message ID. Please refresh and try again.");
         return;
       }
@@ -1392,17 +1736,20 @@ function ChatPageInner() {
       const result = await res.json();
 
       if (res.ok && result.success) {
-        setMessages((prev) => prev.filter((_, i) => i !== index));
-
+        messagesMutationEpochRef.current += 1;
         socket.current?.emit("delete-message", {
           messageId: targetId,
           roomId: chatboxId,
         });
       } else {
+        setMessages(previousMessages);
         toast.error(result.error || "Failed to delete message.");
       }
     } catch {
+      setMessages(previousMessages);
       toast.error("Failed to delete message.");
+    } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
     }
   };
 
@@ -1723,6 +2070,20 @@ return (
                       <button onClick={() => handlePinChatName(frnd)} className="ctx-btn">
                         <Pin size={13} /> {frnd.pinned ? "Unpin" : "Pin chat"}
                       </button>
+                      <button onClick={() => handleToggleMute(frnd)} className="ctx-btn">
+                        {frnd.muted ? <BellRing size={13} /> : <BellOff size={13} />}
+                        {frnd.muted ? "Unmute alerts" : "Mute alerts"}
+                      </button>
+                      {!frnd.isGroup && (
+                        <>
+                          <button onClick={() => handleUnfriendOrBlock(frnd, "unfriend")} className="ctx-btn">
+                            <UserMinus size={13} /> Unfriend
+                          </button>
+                          <button onClick={() => handleUnfriendOrBlock(frnd, "block")} className="ctx-btn danger">
+                            <Ban size={13} /> Block user
+                          </button>
+                        </>
+                      )}
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -1753,30 +2114,48 @@ return (
             </button>
             <MessageCircleMore size={15} className="text-[#5C6B5C] flex-shrink-0" />
             <div className="min-w-0">
-              <h1 className="serif text-[1.15rem] text-[#1C1F1A] tracking-tight truncate">
-                {selectedFriend
-                  ? selectedFriend.name || selectedFriend.email
-                  : "Chat with Friends"}
-              </h1>
-              {selectedFriend?.isGroup && (
-                <p className="text-[11px] text-[#7A7568] truncate">
-                  Group · {selectedFriend.participants?.length || 3} members
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="flex items-center gap-2.5">
-            {chatboxId && selectedFriend && (
               <button
                 type="button"
-                onClick={() => setIsAddMemberModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#4A4540] hover:bg-[#EDE7DA] transition cursor-pointer"
-                title="Add another member to start or grow a group chat"
+                disabled={!chatboxId || !selectedFriend}
+                onClick={() => chatboxId && setShowGroupDrawer(true)}
+                className="text-left bg-transparent border-none p-0 cursor-pointer disabled:cursor-default"
               >
-                <Users size={13} className="text-[#5C6B5C]" />
-                <span className="hidden sm:inline">Add Member</span>
+                <h1 className="serif text-[1.15rem] text-[#1C1F1A] tracking-tight truncate flex items-center gap-1.5">
+                  {selectedFriend
+                    ? selectedFriend.name || selectedFriend.email
+                    : "Chat with Friends"}
+                </h1>
+                {selectedFriend?.isGroup && (
+                  <p className="text-[11px] text-[#7A7568] truncate">
+                    Group · {selectedFriend.participants?.length || 3} members · Manage
+                  </p>
+                )}
               </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {chatboxId && selectedFriend && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowGroupDrawer(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#4A4540] hover:bg-[#EDE7DA] transition cursor-pointer"
+                  title="View members & group controls"
+                >
+                  <Users size={13} className="text-[#5C6B5C]" />
+                  <span className="hidden md:inline">Members</span>
+                </button>
+              </>
             )}
+            <button
+              type="button"
+              onClick={toggleAlerts}
+              title={alertsEnabled ? "Chat alerts on" : "Enable chat sound & desktop alerts"}
+              className="w-8 h-8 flex items-center justify-center rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-[#4A4540] hover:bg-[#EDE7DA] transition cursor-pointer"
+            >
+              {alertsEnabled ? <BellRing size={14} className="text-[#3A4A3A]" /> : <BellOff size={14} />}
+            </button>
+            <ThemeToggle />
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent("open-global-search"))}
@@ -1844,7 +2223,15 @@ return (
             )}
 
             {/* Messages */}
-            <div className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-36">
+            <div
+              ref={messagesContainerRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                setShowJumpToBottom(distFromBottom > 220);
+              }}
+              className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-36"
+            >
               {messages.length === 0 && !loading && (
                 <div className="flex flex-col items-center justify-center h-full pt-16 gap-4">
                   <div className="w-12 h-12 rounded-full bg-[#EDE7DA] flex items-center justify-center">
@@ -1893,7 +2280,17 @@ return (
                   Array.isArray(msg.readBy) &&
                   msg.readBy.some((e) => e?.toLowerCase() !== userEmail?.toLowerCase());
                 return (
-                <div key={msg._id || idx} className={`flex ${isMe ? "justify-end" : "justify-start"}`}>
+                <React.Fragment key={msg._id || idx}>
+                  {firstUnreadIdx === idx && (
+                    <div className="flex items-center gap-3 my-2">
+                      <div className="flex-1 h-px bg-[#5C6B5C]/40" />
+                      <span className="text-[11px] font-medium text-[#3A4A3A] bg-[#EDF2EC] px-2.5 py-0.5 rounded-full border border-[#B8C7B4]">
+                        New messages
+                      </span>
+                      <div className="flex-1 h-px bg-[#5C6B5C]/40" />
+                    </div>
+                  )}
+                <div className={`flex ${isMe ? "justify-end" : "justify-start"}`}>
                   <div className={`px-4 py-3 break-words max-w-[80vw] md:max-w-md ${
                     isMe
                       ? "bubble-me"
@@ -1901,6 +2298,12 @@ return (
                         ? "bg-[#EDF2EC] text-[#1C1F1A] rounded-[14px_14px_14px_4px] border border-[#B8C7B4]"
                         : "bubble-friend"
                   }`}>
+
+                    {msg.forwarded && (
+                      <div className="text-[10px] italic opacity-75 mb-1 flex items-center gap-1">
+                        <Forward size={10} /> Forwarded{msg.forwardedFrom ? ` · ${msg.forwardedFrom}` : ""}
+                      </div>
+                    )}
 
                     {/* Sender label */}
                     <div className={`text-[0.68rem] font-medium mb-1.5 tracking-wide flex items-center gap-1 ${
@@ -1942,48 +2345,7 @@ return (
                           </div>
                         </div>
                       ) : (
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm]}
-                          components={{
-                            p: ({ children }) => {
-                              const totalLength = (msg.text || "").length;
-                              const isShort = msg.senderEmail === userEmail && totalLength <= 64;
-                              return <p className={`mb-1 ${isShort ? "text-right" : ""}`}>{children}</p>;
-                            },
-                            a: ({ href, children }) => (
-                              <a href={href} className="text-[#5C6B5C] underline underline-offset-2">{children}</a>
-                            ),
-                            li: ({ children }) => <li>{children}</li>,
-                            code: ({ inline, children }) => {
-                              const text = Array.isArray(children) ? children.join("") : String(children ?? "");
-                              return inline ? (
-                                <code className="inline-code">{text}</code>
-                              ) : (
-                                <div style={{ position: "relative", marginBottom: "1rem" }}>
-                                  <pre className="code-block"><code>{text}</code></pre>
-                                  <div style={{ position: "absolute", top: 8, right: 8, display: "flex", gap: "6px" }}>
-                                    <button onClick={() => handleCopy(Array.isArray(children) ? children.join("") : children)} className="msg-action" style={{ color: "#D4EDAC" }}><FaCopy /></button>
-                                    <button onClick={() => sendToWhatsApp(children)} className="msg-action" style={{ color: "#4ADE80" }}><FaWhatsapp /></button>
-                                    <button onClick={() => sendToGmail(children)} className="msg-action"><FaEnvelope size={12} /></button>
-                                  </div>
-                                </div>
-                              );
-                            },
-                            table: ({ children }) => (
-                              <div style={{ overflowX: "auto" }}>
-                                <table className="md-table">{children}</table>
-                              </div>
-                            ),
-                            thead: ({ children }) => <thead>{children}</thead>,
-                            tbody: ({ children }) => <tbody>{children}</tbody>,
-                            tr: ({ children }) => <tr>{children}</tr>,
-                            th: ({ children }) => <th>{children}</th>,
-                            td: ({ children }) => <td>{children}</td>,
-                          }}
-                          suppressHydrationWarning
-                        >
-                          {msg.text}
-                        </ReactMarkdown>
+                        <MarkdownRenderer content={msg.text} isMe={isMe} />
                       )}
                     </div>
 
@@ -2002,6 +2364,40 @@ return (
                         <Reply size={11} /> Reply
                       </button>
                       <button onClick={() => handleCopy(msg.text)} className="msg-action"><FaCopy size={11} /> Copy</button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForwardTarget({
+                            text: msg.text,
+                            senderLabel: isMe ? user?.name || userEmail : isAi ? "ChatterlyAI" : msg.senderEmail,
+                          })
+                        }
+                        className="msg-action"
+                      >
+                        <Forward size={11} /> Forward
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSpeak(msg)}
+                        className="msg-action"
+                      >
+                        {speakingMsgId === String(msg._id || msg.text) ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                        {speakingMsgId === String(msg._id || msg.text) ? "Stop" : "Listen"}
+                      </button>
+                      {msg._id && !String(msg._id).startsWith("temp-") && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBookmark(msg)}
+                          className="msg-action"
+                          title="Save note"
+                        >
+                          <Bookmark
+                            size={11}
+                            fill={bookmarkedIds.has(String(msg._id)) ? "currentColor" : "none"}
+                          />
+                          {bookmarkedIds.has(String(msg._id)) ? "Saved" : "Save"}
+                        </button>
+                      )}
                       {isMe && (
                         <button onClick={() => handleEditMessage(idx)} className="msg-action"><RiEditLine size={12} /> Edit</button>
                       )}
@@ -2062,13 +2458,25 @@ return (
                     </div>
                   </div>
                 </div>
+                </React.Fragment>
                 );
               })}
 
               {(loading || isAiThinking) && (
-                <p className="text-center text-xs text-[#7A7568]">
-                  {isAiThinking ? "ChatterlyAI is thinking…" : "Sending…"}
-                </p>
+                <div className="flex items-center justify-center gap-3">
+                  <p className="text-center text-xs text-[#7A7568]">
+                    {isAiThinking ? "ChatterlyAI is thinking…" : "Sending…"}
+                  </p>
+                  {isAiThinking && (
+                    <button
+                      type="button"
+                      onClick={stopAiGeneration}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FCEAEA] text-[#B94040] border border-[#F5CACA] text-xs cursor-pointer"
+                    >
+                      <Square size={10} fill="currentColor" /> Stop generating
+                    </button>
+                  )}
+                </div>
               )}
               {typingUsers.length > 0 && (
                 <p className="text-xs text-[#5C6B5C] italic px-2">
@@ -2078,6 +2486,16 @@ return (
               {error && <div className="text-sm text-[#B94040] px-2">{error}</div>}
               <div ref={messagesEndRef} />
             </div>
+
+            {showJumpToBottom && (
+              <button
+                type="button"
+                onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+                className="fixed bottom-24 right-6 z-40 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-xs shadow-lg border-none cursor-pointer hover:bg-[#1C1F1A] transition"
+              >
+                <ChevronDown size={14} /> Latest
+              </button>
+            )}
 
             {/* ─── INPUT BAR ─── */}
             <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-40">
@@ -2134,7 +2552,7 @@ return (
                   />
 
                 {/* Mic */}
-                <button onClick={toggleListening} className={`mic-btn flex-shrink-0 ${listening ? "listening" : ""}`}>
+                <button type="button" onClick={toggleListening} className={`mic-btn flex-shrink-0 ${listening ? "listening" : ""}`}>
                   {listening ? <MicOff size={16} /> : <Mic size={16} />}
                 </button>
 
@@ -2164,6 +2582,7 @@ return (
 
                 {/* Send */}
                 <button
+                  type="button"
                   onClick={sendMessage}
                   disabled={!input.trim()}
                   className="send-btn flex-shrink-0"
@@ -2216,6 +2635,38 @@ return (
           setNewGroupName("");
         }}
         onSubmit={handleAddMemberSubmit}
+      />
+
+      <GroupMembersDrawer
+        open={showGroupDrawer}
+        chatboxId={chatboxId}
+        userEmail={userEmail}
+        onlineMap={onlineMap}
+        onClose={() => setShowGroupDrawer(false)}
+        onOpenAddMember={() => setIsAddMemberModalOpen(true)}
+        onGroupUpdated={(patch) => {
+          setSelectedFriend((prev) => (prev ? { ...prev, ...patch } : prev));
+          refreshFriendsList(userEmail);
+        }}
+        onLeftChat={(leftId) => {
+          setFriends((prev) => prev.filter((f) => f.chatbox_id !== leftId));
+          setSelectedFriend(null);
+          setChatboxId(null);
+          setMessages([]);
+        }}
+      />
+
+      <ForwardMessageModal
+        open={Boolean(forwardTarget)}
+        messageText={forwardTarget?.text || ""}
+        senderLabel={forwardTarget?.senderLabel}
+        onClose={() => setForwardTarget(null)}
+        onForwarded={(msg) => {
+          if (msg && String(msg.chatboxId) === String(chatboxId)) {
+            setMessages((prev) => [...prev, msg]);
+          }
+          socket.current?.emit("send-message", msg);
+        }}
       />
 
       <GlobalSearchModal />
