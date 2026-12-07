@@ -40,18 +40,43 @@ export async function GET(req) {
       return NextResponse.json({ messages: [] }, { status: 200 });
     }
 
-    const messages = await Promise.all(
-      conversation.messages.map(async ({ userMessageId, aiResponseId }) => {
+    const uniqueIdMap = new Map();
+    for (const pair of conversation.messages) {
+      if (pair?.userMessageId) {
+        uniqueIdMap.set(
+          pair.userMessageId.toString(),
+          new ObjectId(pair.userMessageId)
+        );
+      }
+      if (pair?.aiResponseId) {
+        uniqueIdMap.set(
+          pair.aiResponseId.toString(),
+          new ObjectId(pair.aiResponseId)
+        );
+      }
+    }
+
+    const allMessageDocs =
+      uniqueIdMap.size > 0
+        ? await db
+            .collection("messages")
+            .find({ _id: { $in: Array.from(uniqueIdMap.values()) } })
+            .toArray()
+        : [];
+
+    const msgById = new Map(
+      allMessageDocs.map((doc) => [doc._id.toString(), doc])
+    );
+
+    const messages = conversation.messages.map(
+      ({ userMessageId, aiResponseId }) => {
         const userMsg = userMessageId
-          ? await db
-              .collection("messages")
-              .findOne({ _id: new ObjectId(userMessageId) })
+          ? msgById.get(userMessageId.toString())
           : null;
         const aiMsg = aiResponseId
-          ? await db
-              .collection("messages")
-              .findOne({ _id: new ObjectId(aiResponseId) })
+          ? msgById.get(aiResponseId.toString())
           : null;
+
         return {
           user: {
             id: userMsg?._id?.toString() || null,
@@ -67,7 +92,7 @@ export async function GET(req) {
             imageUrl: aiMsg?.imageUrl ?? null,
           },
         };
-      })
+      }
     );
 
     return NextResponse.json({ messages }, { status: 200 });

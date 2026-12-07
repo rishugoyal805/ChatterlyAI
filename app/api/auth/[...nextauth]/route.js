@@ -2,6 +2,7 @@ import NextAuth from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { connectToDatabase } from "@/lib/mongodb";
+import { findUserByEmail, normalizeEmail } from "@/lib/validation";
 import bcrypt from "bcryptjs";
 
 export const authOptions = {
@@ -25,9 +26,7 @@ export const authOptions = {
 
         const { db } = await connectToDatabase();
 
-        const user = await db.collection("users").findOne({
-          email: credentials.email,
-        });
+        const user = await findUserByEmail(db, credentials.email);
 
         if (!user) throw new Error("User not found");
         if (!user.password) {
@@ -60,13 +59,11 @@ export const authOptions = {
       try {
         const { db } = await connectToDatabase();
 
-        const existingUser = await db
-          .collection("users")
-          .findOne({ email: user.email });
+        const existingUser = await findUserByEmail(db, user.email);
 
         if (!existingUser) {
           const newUser = await db.collection("users").insertOne({
-            email: user.email,
+            email: normalizeEmail(user.email),
             name: user.name || "",
             createdAt: new Date(),
             password: "",

@@ -633,16 +633,21 @@ export default function LandingPage() {
 
   useEffect(() => {
     const urls = [
-      `${process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL}/health`,
-      `${process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL}/ping`,
-      `${process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL}/health`,
-    ];
+      process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL
+        ? `${process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL}/health`
+        : null,
+      process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL
+        ? `${process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL}/ping`
+        : null,
+      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL
+        ? `${process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL}/health`
+        : null,
+    ].filter(Boolean);
+
     urls.forEach((u) => {
-      try {
-        navigator.sendBeacon(u);
-      } catch {
-        fetch(u, { method: "POST", keepalive: true }).catch(() => {});
-      }
+      fetch(u, { method: "GET", keepalive: true, mode: "no-cors" }).catch(
+        () => {}
+      );
     });
   }, []);
 

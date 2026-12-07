@@ -46,6 +46,7 @@ import { getSession } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import React from "react";
 import { io } from "socket.io-client";
+import { toast } from "sonner";
 
 export default function AskDoubtClient() {
   const searchParams = useSearchParams();
@@ -321,6 +322,9 @@ export default function AskDoubtClient() {
       });
 
       const imgData = await imgRes.json();
+      if (!imgRes.ok || !imgData?.image) {
+        throw new Error(imgData?.error || "Failed to generate image");
+      }
       const base64Image = imgData.image;
       // console.log("BASE64 IMAGE:", base64Image);
       // console.log("image DATA:", imgData);
@@ -564,19 +568,19 @@ export default function AskDoubtClient() {
         setSelectedConvoId(data.convoId);
         router.push(`/ask-doubt?convoId=${data.convoId}`);
       } else {
-        alert(data.message || "Failed to create chat");
+        toast.error(data.message || "Failed to create chat");
       }
     } catch (err) {
       // console.error(err);
-      alert("Something went wrong while creating chat.");
+      toast.error("Something went wrong while creating chat.");
     }
   };
 
   const handleSendShare = async (method) => {
-    if (!selectedUser) return alert("Select a user to share with.");
+    if (!selectedUser) return toast.error("Select a user to share with.");
     // if (!shareMessage.trim()) return alert("Please enter a message to share.");
     if (selectedUser.email === userEmail) {
-      alert("You cannot share chat with yourself.");
+      toast.error("You cannot share chat with yourself.");
       return;
     }
 
@@ -592,7 +596,7 @@ export default function AskDoubtClient() {
       });
 
       const data = await res.json();
-      if (!res.ok) alert("Share failed");
+      if (!res.ok) throw new Error(data.error || "Share failed");
 
       const chatUrl = `${window.location.origin}/ask-doubt?convoId=${convoId}`;
       const fullMessage = `${shareMessage.trim()}\n\nView chat: ${chatUrl}`;
@@ -616,7 +620,7 @@ export default function AskDoubtClient() {
       setShareMessage("");
     } catch (err) {
       // console.error(err);
-      alert(err.message || "Something went wrong");
+      toast.error(err.message || "Something went wrong");
     }
   };
 
@@ -720,6 +724,9 @@ export default function AskDoubtClient() {
         });
 
         const imgData = await imgRes.json();
+        if (!imgRes.ok || !imgData?.image) {
+          throw new Error(imgData?.error || "Failed to generate image");
+        }
         const base64Image = imgData.image;
 
         // Save AI in DB (Cloudinary upload included)
@@ -857,11 +864,11 @@ export default function AskDoubtClient() {
         // Send it as a new message flow
         await resendEditedMessage(editingText);
       } else {
-        alert("Edit failed: " + result.message);
+        toast.error("Edit failed: " + result.message);
       }
     } catch (err) {
       // console.error("Error editing message:", err);
-      alert("Something went wrong.");
+      toast.error("Something went wrong.");
     }
 
     setEditingIndex(null);
@@ -958,7 +965,7 @@ export default function AskDoubtClient() {
       if (!res.ok) throw new Error("Failed to delete chat");
     } catch (err) {
       // console.error("Delete failed:", err);
-      alert("Error deleting chat. Reverting changes.");
+      toast.error("Error deleting chat. Reverting changes.");
       setUser_ai_chats((prev) => [...prev, chat]);
     }
   };

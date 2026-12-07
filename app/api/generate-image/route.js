@@ -2,6 +2,7 @@ export const runtime = "nodejs";
 
 import axios from "axios";
 import { getAuthenticatedUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 
 export async function POST(req) {
   try {
@@ -11,6 +12,23 @@ export async function POST(req) {
         status: 401,
         headers: { "Content-Type": "application/json" },
       });
+    }
+
+    const { allowed } = await checkRateLimit(
+      `rl:gen-img:${authUser.email}`,
+      15,
+      60
+    );
+    if (!allowed) {
+      return new Response(
+        JSON.stringify({
+          error: "Too many image generation requests. Please wait a minute.",
+        }),
+        {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
     }
 
     const { prompt } = await req.json();

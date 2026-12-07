@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser } from "@/lib/auth";
+import { validatePasswordStrength } from "@/lib/validation";
 import bcrypt from "bcryptjs";
 
 export async function GET(req) {
@@ -75,6 +76,16 @@ export async function PUT(req) {
             { status: 400 }
           );
         }
+      }
+
+      if (!validatePasswordStrength(newPass)) {
+        return NextResponse.json(
+          {
+            message:
+              "Password must be at least 8 characters and include an uppercase letter, a number, and a special character.",
+          },
+          { status: 400 }
+        );
       }
 
       updates.password = await bcrypt.hash(newPass, 10);

@@ -29,6 +29,7 @@ import { MdDelete } from "react-icons/md";
 import { RiEditLine } from "react-icons/ri";
 import { getSession } from "next-auth/react";
 import { motion, AnimatePresence } from "framer-motion";
+import { toast } from "sonner";
 
 export default function AskDoubtPage({ isSidebarOpen, setIsSidebarOpen }) {
   return (
@@ -330,18 +331,18 @@ function ChatPageInner() {
   // ✅ Function to handle save after editing friend name inline
   const handleEditChatName = async (friendId) => {
     if (!editedFriendName.trim()) {
-      alert("Please enter a valid name.");
+      toast.error("Please enter a valid name.");
       return;
     }
 
     try {
-      const userEmail = localStorage.getItem("email");
+      const effectiveEmail = userEmail || localStorage.getItem("email");
 
       const res = await fetch("/api/edit-frnd-chat-name", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          userEmail,
+          userEmail: effectiveEmail,
           chatboxId: friendId,
           newName: editedFriendName.trim(),
         }),
@@ -369,20 +370,20 @@ function ChatPageInner() {
         setEditingFriendId(null);
         setEditedFriendName("");
       } else {
-        alert(data.message || "Failed to update name.");
+        toast.error(data.message || "Failed to update name.");
       }
     } catch (error) {
       console.error("Error updating chat name:", error);
-      alert("Something went wrong while updating name.");
+      toast.error("Something went wrong while updating name.");
     }
   };
 
   // ✅ Delete a chat and remove it from friend list safely
   const handleDeleteChatName = async (friend) => {
     try {
-      const userEmail = localStorage.getItem("email");
-      if (!userEmail || !friend.chatbox_id) {
-        alert("Invalid user or chatbox data.");
+      const effectiveEmail = userEmail || localStorage.getItem("email");
+      if (!effectiveEmail || !friend.chatbox_id) {
+        toast.error("Invalid user or chatbox data.");
         return;
       }
 
@@ -390,7 +391,7 @@ function ChatPageInner() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          userEmail,
+          userEmail: effectiveEmail,
           chatboxId: friend.chatbox_id,
         }),
       });
@@ -403,7 +404,7 @@ function ChatPageInner() {
       // ✅ Notify both users that this chat was deleted
       socket.current?.emit("chat-deleted", {
         chatboxId: friend.chatbox_id,
-        users: [userEmail, friend.email],
+        users: [effectiveEmail, friend.email],
       });
 
       // ✅ Remove from UI immediately
@@ -420,15 +421,15 @@ function ChatPageInner() {
       setMenuOpenId(null);
     } catch (error) {
       console.error("Error deleting chat:", error);
-      alert(error.message || "Something went wrong while deleting chat.");
+      toast.error(error.message || "Something went wrong while deleting chat.");
     }
   };
 
   const handlePinChatName = async (friend) => {
     try {
-      const userEmail = localStorage.getItem("email");
-      if (!userEmail || !friend.chatbox_id) {
-        alert("Invalid user or chatbox data.");
+      const effectiveEmail = userEmail || localStorage.getItem("email");
+      if (!effectiveEmail || !friend.chatbox_id) {
+        toast.error("Invalid user or chatbox data.");
         return;
       }
 
@@ -436,7 +437,7 @@ function ChatPageInner() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          userEmail,
+          userEmail: effectiveEmail,
           chatboxId: friend.chatbox_id,
         }),
       });
@@ -469,7 +470,7 @@ function ChatPageInner() {
       setMenuOpenId(null);
     } catch (error) {
       console.error("Error pinning chat:", error);
-      alert(error.message || "Something went wrong while pinning chat.");
+      toast.error(error.message || "Something went wrong while pinning chat.");
     }
   };
 
@@ -553,7 +554,7 @@ function ChatPageInner() {
     const friendName = newFriendName.trim();
     const userEmail = localStorage.getItem("email");
     if (!friendEmail || !userEmail || !friendName) {
-      alert("Please enter both friend's name and email.");
+      toast.error("Please enter both friend's name and email.");
       return;
     }
 
@@ -623,10 +624,10 @@ function ChatPageInner() {
         setIsAddFriendModalOpen(false);
         setNewFriendInput("");
       } else {
-        alert(data.message || "Failed to create chat.");
+        toast.error(data.message || "Failed to create chat.");
       }
     } catch (err) {
-      alert("Something went wrong.");
+      toast.error("Something went wrong.");
     }
   };
 
@@ -762,7 +763,7 @@ function ChatPageInner() {
         return sorted;
       });
     } else {
-      alert("Failed to send message.");
+      toast.error("Failed to send message.");
     }
   };
 
@@ -798,7 +799,7 @@ function ChatPageInner() {
         roomId: chatboxId, // required for server to emit to room
       });
     } else {
-      alert("Failed to edit message.");
+      toast.error("Failed to edit message.");
     }
   };
 
@@ -824,7 +825,7 @@ function ChatPageInner() {
         roomId: chatboxId,
       });
     } else {
-      alert("Failed to delete message.");
+      toast.error("Failed to delete message.");
     }
   };
 

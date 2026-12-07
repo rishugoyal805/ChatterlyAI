@@ -1,10 +1,26 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import bcrypt from "bcryptjs"; // npm install bcryptjs
-import jwt from "jsonwebtoken"; // npm install jsonwebtoken
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  findUserByEmail,
+  isValidEmail,
+  normalizeEmail,
+  validatePasswordStrength,
+} from "@/lib/validation";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
 
 export async function POST(req) {
   try {
+    const ip = getClientIp(req);
+    const { allowed } = await checkRateLimit(`rl:signup:${ip}`, 10, 60);
+    if (!allowed) {
+      return NextResponse.json(
+        { message: "Too many signup attempts. Please try again shortly." },
+        { status: 429 }
+      );
+    }
+
     const { email, password } = await req.json();
 
     if (!email || !password) {
@@ -13,13 +29,31 @@ export async function POST(req) {
         { status: 400 }
       );
     }
-    const rawName = email.split("@")[0];
+
+    if (!isValidEmail(email)) {
+      return NextResponse.json(
+        { message: "Please enter a valid email address" },
+        { status: 400 }
+      );
+    }
+
+    if (!validatePasswordStrength(password)) {
+      return NextResponse.json(
+        {
+          message:
+            "Password must be at least 8 characters and include an uppercase letter, a number, and a special character.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    const rawName = normalizedEmail.split("@")[0];
     const name = rawName.charAt(0).toUpperCase() + rawName.slice(1);
 
     const { db } = await connectToDatabase();
 
-    // Check if user exists
-    const existingUser = await db.collection("users").findOne({ email });
+    const existingUser = await findUserByEmail(db, normalizedEmail);
     if (existingUser) {
       return NextResponse.json(
         { message: "Email already in use" },
@@ -27,22 +61,19 @@ export async function POST(req) {
       );
     }
 
-    // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // Create user
     const result = await db.collection("users").insertOne({
-      email,
+      email: normalizedEmail,
       password: hashedPassword,
       createdAt: new Date(),
-      name: name,
+      name,
       chats_arr: [],
       frnd_arr: [],
     });
 
-    // Create JWT token
     const token = jwt.sign(
-      { id: result.insertedId, email },
+      { id: result.insertedId, email: normalizedEmail },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );
