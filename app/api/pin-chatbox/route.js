@@ -1,19 +1,55 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
+import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
   try {
-    const { db } = await connectToDatabase();
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser?.email) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      );
+    }
+
     const { userEmail, chatboxId } = await req.json();
 
-    if (!userEmail || !chatboxId)
-      return NextResponse.json({ success: false, message: "Missing parameters" }, { status: 400 });
+    if (userEmail && userEmail !== authUser.email) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden" },
+        { status: 403 }
+      );
+    }
 
+    if (!isValidObjectId(chatboxId)) {
+      return NextResponse.json(
+        { success: false, message: "Missing or invalid parameters" },
+        { status: 400 }
+      );
+    }
+
+    const { db } = await connectToDatabase();
     const chatObjectId = new ObjectId(chatboxId);
 
-    // Toggle pinned field
-    const chatbox = await db.collection("chatboxes").findOne({ _id: chatObjectId });
+    const chatbox = await db
+      .collection("chatboxes")
+      .findOne({ _id: chatObjectId });
+
+    if (!chatbox) {
+      return NextResponse.json(
+        { success: false, message: "Chatbox not found." },
+        { status: 404 }
+      );
+    }
+
+    if (!chatbox.participants?.includes(authUser.email)) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden" },
+        { status: 403 }
+      );
+    }
+
     const newPinnedState = !chatbox?.pinned;
 
     await db.collection("chatboxes").updateOne(
@@ -27,6 +63,9 @@ export async function POST(req) {
     });
   } catch (error) {
     console.error("Error pinning chatbox:", error);
-    return NextResponse.json({ success: false, message: "Server error while pinning chat." }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: "Server error while pinning chat." },
+      { status: 500 }
+    );
   }
 }

@@ -1,66 +1,3 @@
-// "use client"
-
-// import { useEffect, useState } from "react"
-// import { Eye, EyeOff,ArrowLeft } from "lucide-react"
-// import Link from "next/link"
-// import { useRouter, useSearchParams } from "next/navigation"
-// import { signIn } from "next-auth/react";
-
-// export default function LoginPage() {
-//   const [formData, setFormData] = useState({
-//     email: "",
-//     password: "",
-//   })
-//   const [showPassword, setShowPassword] = useState(false)
-//   const [isEmailLoading, setIsEmailLoading] = useState(false)
-//   const [isGoogleLoading, setIsGoogleLoading] = useState(false)
-//   const [error, setError] = useState("")
-//   const router = useRouter()
-
-//   const handleSubmit = async (e) => {
-//     e.preventDefault()
-//     setIsEmailLoading(true)
-//     setError("")
-
-//     try {
-//       const response = await fetch("/api/login", {
-//         method: "POST",
-//         headers: {
-//           "Content-Type": "application/json",
-//         },
-//         body: JSON.stringify(formData),
-//       })
-
-//       const data = await response.json()
-
-//       if (response.ok) {
-//         router.push("/dashboard")
-//       }
-//       else {
-//         setError(data.message || "Login failed")
-//       }
-//     } catch (err) {
-//       setError("Network error. Please try again.")
-//     } finally {
-//       setIsEmailLoading(false)
-//     }
-//   }
-//   const handleGoogleLogin = () => {
-//     setIsGoogleLoading(true)
-//     signIn("google", { callbackUrl: `${window.location.origin}/dashboard` });
-//     // const callbackUrl = process.env.NODE_ENV === "production"
-//     //   ? `${window.location.origin}/dashboard`
-//     //   : "http://localhost:3000/dashboard";
-//     signIn("google", { callbackUrl, redirect: true });
-//   }
-
-//   const handleChange = (e) => {
-//     setFormData({
-//       ...formData,
-//       [e.target.name]: e.target.value,
-//     })
-//   }
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -87,7 +24,7 @@ export default function LoginPage() {
 
     if (!agreed) {
       setError("You must agree to the Terms of Use and Privacy Policy.");
-      setIsLoading(false);
+      setIsEmailLoading(false);
       return;
     }
     setIsEmailLoading(true);

@@ -1,37 +1,55 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
+import {
+  getAuthenticatedDbUser,
+  isChatOwner,
+  isValidObjectId,
+} from "@/lib/auth";
 import { ObjectId } from "mongodb";
-import axios from "axios"; // ⬅️ add this line
+import axios from "axios";
 
 export async function POST(req) {
   try {
     const { target, convoId } = await req.json();
 
-    if (!target || !convoId) {
-      return NextResponse.json({ error: "Missing fields" }, { status: 400 });
+    if (!target || !isValidObjectId(convoId)) {
+      return NextResponse.json(
+        { error: "Missing or invalid fields" },
+        { status: 400 }
+      );
     }
 
     const { db } = await connectToDatabase();
+    const currentUser = await getAuthenticatedDbUser(db, req);
+    if (!currentUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const usersCollection = db.collection("users");
     const chatsCollection = db.collection("chats");
-
-    const targetUser = await usersCollection.findOne({
-      $or: [{ email: target }, { nickname: target }],
-    });
-
-    if (!targetUser)
-      return NextResponse.json({ error: "User not found" }, { status: 404 });
 
     const chatDoc = await chatsCollection.findOne({
       convoId: new ObjectId(convoId),
     });
 
-    if (!chatDoc)
+    if (!chatDoc) {
       return NextResponse.json({ error: "Chat not found" }, { status: 404 });
+    }
+
+    if (!isChatOwner(chatDoc, currentUser._id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const targetUser = await usersCollection.findOne({
+      $or: [{ email: target }, { nickname: target }],
+    });
+
+    if (!targetUser) {
+      return NextResponse.json({ error: "User not found" }, { status: 404 });
+    }
 
     const chatId = chatDoc._id;
 
-    // Update ownership
     await chatsCollection.updateOne(
       { _id: chatId },
       { $addToSet: { owners: new ObjectId(targetUser._id) } }
@@ -42,9 +60,12 @@ export async function POST(req) {
       { $addToSet: { chats_arr: chatId } }
     );
 
-    // ✅ NEW PART — Notify Socket Server
+    const aiSocketUrl =
+      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
+      "https://chatterly-backend-2-es62.onrender.com";
+
     try {
-      await axios.post("https://chatterly-backend-2-es62.onrender.com/emit-share", {
+      await axios.post(`${aiSocketUrl}/emit-share`, {
         targetEmail: targetUser.email,
         chatbox: {
           _id: chatDoc._id,
@@ -62,6 +83,9 @@ export async function POST(req) {
     );
   } catch (err) {
     console.error("Share Error:", err);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

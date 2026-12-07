@@ -87,7 +87,18 @@ export default function SignupPage() {
       const data = await response.json();
 
       if (response.ok) {
-        localStorage.setItem("token", data.token);
+        if (data.token) {
+          localStorage.setItem("token", data.token);
+        }
+        const signInRes = await signIn("credentials", {
+          redirect: false,
+          email: formData.email,
+          password: formData.password,
+        });
+        if (signInRes?.error) {
+          router.push("/login");
+          return;
+        }
         router.push("/dashboard");
       } else {
         setError(data.message || "Signup failed");
@@ -102,10 +113,6 @@ export default function SignupPage() {
   const handleGoogleLogin = () => {
     setIsGoogleLoading(true);
     signIn("google", { callbackUrl: "/dashboard" });
-    // const callbackUrl = process.env.NODE_ENV === "production"
-    //   ? `${window.location.origin}/dashboard`
-    //   : "http://localhost:3000/dashboard";
-    signIn("google", { callbackUrl, redirect: true });
   };
 
   const handleChange = (e) => {

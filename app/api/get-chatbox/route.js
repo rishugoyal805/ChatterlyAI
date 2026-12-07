@@ -1,17 +1,44 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
+import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function GET(req) {
-  const { db } = await connectToDatabase();
-  const { searchParams } = new URL(req.url);
-  const chatbox_id = searchParams.get("chatbox_id");
+  try {
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser?.email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
-  const chatbox = await db.collection("chatboxes").findOne({ _id: new ObjectId(chatbox_id) });
+    const { searchParams } = new URL(req.url);
+    const chatbox_id = searchParams.get("chatbox_id");
 
-  if (!chatbox) {
-    return NextResponse.json({ error: "Chatbox not found" }, { status: 404 });
+    if (!isValidObjectId(chatbox_id)) {
+      return NextResponse.json(
+        { error: "Invalid chatbox_id" },
+        { status: 400 }
+      );
+    }
+
+    const { db } = await connectToDatabase();
+    const chatbox = await db
+      .collection("chatboxes")
+      .findOne({ _id: new ObjectId(chatbox_id) });
+
+    if (!chatbox) {
+      return NextResponse.json({ error: "Chatbox not found" }, { status: 404 });
+    }
+
+    if (!chatbox.participants?.includes(authUser.email)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    return NextResponse.json({ chatbox });
+  } catch (error) {
+    console.error("Get chatbox error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 }
+    );
   }
-
-  return NextResponse.json({ chatbox });
 }

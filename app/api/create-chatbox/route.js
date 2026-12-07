@@ -1,95 +1,114 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { ObjectId } from "mongodb";
+import { getAuthenticatedUser } from "@/lib/auth";
 
 export async function POST(req) {
-  const { db } = await connectToDatabase();
-  const { userEmail, friendEmail, friendName } = await req.json();
+  try {
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser?.email) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      );
+    }
 
-  // Validate input
-  if (!userEmail || !friendEmail || !friendName) {
-    return NextResponse.json(
-      { success: false, message: "Enter friend name and email both" },
-      { status: 400 }
-    );
-  }
+    const { userEmail, friendEmail, friendName } = await req.json();
 
-  // Check if friend exists
-  const friend = await db.collection("users").findOne({
-    $or: [
-      { email: friendEmail },
-      { nickname: friendEmail }, // in case user entered nickname
-    ],
-  });
+    if (userEmail && userEmail !== authUser.email) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden" },
+        { status: 403 }
+      );
+    }
 
-  if (!friend) {
-    return NextResponse.json(
-      { success: false, message: "Friend not found." },
-      { status: 404 }
-    );
-  }
+    const effectiveUserEmail = userEmail || authUser.email;
 
-  const actualFriendEmail = friend.email;
+    if (!effectiveUserEmail || !friendEmail || !friendName) {
+      return NextResponse.json(
+        { success: false, message: "Enter friend name and email both" },
+        { status: 400 }
+      );
+    }
 
-  // Check if chatbox already exists
-  const existing = await db.collection("chatboxes").findOne({
-    participants: { $all: [userEmail, actualFriendEmail] },
-  });
+    const { db } = await connectToDatabase();
 
-  if (existing) {
-    return NextResponse.json({
-      success: false,
-      message: "Chat already exists.",
+    const friend = await db.collection("users").findOne({
+      $or: [{ email: friendEmail }, { nickname: friendEmail }],
     });
+
+    if (!friend) {
+      return NextResponse.json(
+        { success: false, message: "Friend not found." },
+        { status: 404 }
+      );
+    }
+
+    const actualFriendEmail = friend.email;
+
+    const existing = await db.collection("chatboxes").findOne({
+      participants: { $all: [effectiveUserEmail, actualFriendEmail] },
+    });
+
+    if (existing) {
+      return NextResponse.json({
+        success: false,
+        message: "Chat already exists.",
+      });
+    }
+
+    const chatbox = {
+      participants: [effectiveUserEmail, actualFriendEmail],
+      messages: [],
+      lastModified: new Date(),
+    };
+
+    const result = await db.collection("chatboxes").insertOne(chatbox);
+    const insertedId = result.insertedId;
+
+    const friendEntryForUser = {
+      chatbox_id: insertedId,
+      email: actualFriendEmail,
+      name: friendName || "",
+      lastModified: new Date(),
+    };
+
+    const me = await db
+      .collection("users")
+      .findOne({ email: effectiveUserEmail });
+
+    const friendEntryForFriend = {
+      chatbox_id: insertedId,
+      email: effectiveUserEmail,
+      name: me?.name || "",
+      lastModified: new Date(),
+    };
+
+    await db
+      .collection("users")
+      .updateOne(
+        { email: effectiveUserEmail },
+        { $addToSet: { frnd_arr: friendEntryForUser } }
+      );
+    await db
+      .collection("users")
+      .updateOne(
+        { email: actualFriendEmail },
+        { $addToSet: { frnd_arr: friendEntryForFriend } }
+      );
+
+    return NextResponse.json({
+      success: true,
+      chatbox: { ...chatbox, _id: insertedId },
+      friend: {
+        email: friend.email,
+        name: friendName,
+      },
+    });
+  } catch (error) {
+    console.error("Create chatbox error:", error);
+    return NextResponse.json(
+      { success: false, message: "Internal server error" },
+      { status: 500 }
+    );
   }
-
-  // Create new chatbox
-  const chatbox = {
-    participants: [userEmail, actualFriendEmail],
-    messages: [],
-    lastModified: new Date(),
-  };
-
-  const result = await db.collection("chatboxes").insertOne(chatbox);
-  const insertedId = result.insertedId;
-
-  // ✅ Update both users' frnd_arr with new structure
-  const friendEntryForUser = {
-    chatbox_id: insertedId,
-    email: actualFriendEmail,
-    name: friendName || "", // Use provided name or friend's name
-    lastModified: new Date(),
-  };
-  const me = await db.collection("users").findOne({ email: userEmail });
-
-  const friendEntryForFriend = {
-    chatbox_id: insertedId,
-    email: userEmail,
-    name: me.name || "", // correct field for friend's view in db
-    lastModified: new Date(),
-  };
-
-  // Add chatbox to both users' frnd_arr
-  await db
-    .collection("users")
-    .updateOne(
-      { email: userEmail },
-      { $addToSet: { frnd_arr: friendEntryForUser } }
-    );
-  await db
-    .collection("users")
-    .updateOne(
-      { email: actualFriendEmail },
-      { $addToSet: { frnd_arr: friendEntryForFriend } }
-    );
-
-  // ✅ Return chatbox and friend info
-  return NextResponse.json({
-    success: true,
-    chatbox: { ...chatbox, _id: insertedId },
-    friend: {
-      email: friend.email,
-      name: friendName,
-    },
-  });
 }

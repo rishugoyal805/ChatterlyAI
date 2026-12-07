@@ -1,26 +1,46 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
+import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
   try {
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser?.email) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      );
+    }
+
     const { userEmail, chatboxId, newName } = await req.json();
 
-    if (!userEmail || !chatboxId || !newName) {
+    if (userEmail && userEmail !== authUser.email) {
       return NextResponse.json(
-        { success: false, message: "Missing parameters." },
+        { success: false, message: "Forbidden" },
+        { status: 403 }
+      );
+    }
+
+    const effectiveUserEmail = userEmail || authUser.email;
+
+    if (!isValidObjectId(chatboxId) || !newName || typeof newName !== "string") {
+      return NextResponse.json(
+        { success: false, message: "Missing or invalid parameters." },
         { status: 400 }
       );
     }
 
     const { db } = await connectToDatabase();
 
-    // ✅ Update the user's frnd_arr entry
     const updateResult = await db.collection("users").updateOne(
-      { email: userEmail, "frnd_arr.chatbox_id": new ObjectId(chatboxId) },
+      {
+        email: effectiveUserEmail,
+        "frnd_arr.chatbox_id": new ObjectId(chatboxId),
+      },
       {
         $set: {
-          "frnd_arr.$.name": newName,
+          "frnd_arr.$.name": newName.trim(),
           "frnd_arr.$.lastModified": new Date(),
         },
       }

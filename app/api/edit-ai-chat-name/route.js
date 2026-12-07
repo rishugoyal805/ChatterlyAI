@@ -1,27 +1,58 @@
-// app/api/edit-ai-chat-name/route.js
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import { connectToDatabase } from "@/lib/mongodb";
-import axios from "axios";  
+import {
+  getAuthenticatedDbUser,
+  isChatOwner,
+  isValidObjectId,
+} from "@/lib/auth";
+import axios from "axios";
 
 export async function POST(req) {
   try {
     const { chatId, newName } = await req.json();
-    if (!chatId || !newName) {
-      return NextResponse.json({ error: "Missing fields" }, { status: 400 });
+    if (!isValidObjectId(chatId) || !newName || typeof newName !== "string") {
+      return NextResponse.json(
+        { error: "Missing or invalid fields" },
+        { status: 400 }
+      );
     }
 
     const { db } = await connectToDatabase();
-    await db.collection("chats").updateOne(
-      { _id: new ObjectId(chatId) },
-      { $set: { name: newName } }
-    );
+    const currentUser = await getAuthenticatedDbUser(db, req);
+    if (!currentUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
-    // ✅ Tell socket server to emit update
-    await axios.post("https://chatterly-backend-2-es62.onrender.com/emit-chat-rename", {
-      chatId,
-      newName,
-    });
+    const chat = await db
+      .collection("chats")
+      .findOne({ _id: new ObjectId(chatId) });
+    if (!chat) {
+      return NextResponse.json({ error: "Chat not found" }, { status: 404 });
+    }
+    if (!isChatOwner(chat, currentUser._id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    await db
+      .collection("chats")
+      .updateOne(
+        { _id: new ObjectId(chatId) },
+        { $set: { name: newName.trim() } }
+      );
+
+    const aiSocketUrl =
+      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
+      "https://chatterly-backend-2-es62.onrender.com";
+
+    try {
+      await axios.post(`${aiSocketUrl}/emit-chat-rename`, {
+        chatId,
+        newName: newName.trim(),
+      });
+    } catch (socketErr) {
+      console.error("Socket rename notify failed:", socketErr.message);
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

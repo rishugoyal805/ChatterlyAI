@@ -1,23 +1,19 @@
-import { NextResponse } from "next/server"
-import { getSession } from "next-auth/react"
-import { connectToDatabase } from "@/lib/mongodb"
-import { ObjectId } from "mongodb"
+import { NextResponse } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
+import { getAuthenticatedDbUser } from "@/lib/auth";
 
-export async function GET() {
+export async function GET(req) {
   try {
-    const session = await getSession()
-    if (!session) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    const { db } = await connectToDatabase();
+    const user = await getAuthenticatedDbUser(db, req);
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { db } = await connectToDatabase()
-    const userId = new ObjectId(session.user.id)
-
-    // Get conversations grouped by date
     const conversations = await db
       .collection("conversations")
       .aggregate([
-        { $match: { userId: userId.toString() } },
+        { $match: { userId: user._id.toString() } },
         { $sort: { createdAt: -1 } },
         {
           $group: {
@@ -47,17 +43,18 @@ export async function GET() {
         },
         { $sort: { date: -1 } },
       ])
-      .toArray()
+      .toArray();
 
-    // Flatten the conversations array
     const flattenedConversations = conversations.reduce((acc, day) => {
-      return [...acc, ...day.conversations]
-    }, [])
+      return [...acc, ...day.conversations];
+    }, []);
 
-    return NextResponse.json({ conversations: flattenedConversations })
+    return NextResponse.json({ conversations: flattenedConversations });
   } catch (error) {
-    console.error("Get conversations error:", error)
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+    console.error("Get conversations error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 }
+    );
   }
 }
-

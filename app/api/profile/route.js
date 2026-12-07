@@ -1,94 +1,109 @@
-// app/api/profile/route.js
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-// import jwt from "jsonwebtoken";
-import { getServerSession } from "next-auth"; // ✅ ADD THIS
-import { authOptions } from "@/app/api/auth/[...nextauth]/route"
-import { ObjectId } from "mongodb";
-import { cookies } from "next/headers";
-import bcrypt from "bcryptjs"
+import { getAuthenticatedUser } from "@/lib/auth";
+import bcrypt from "bcryptjs";
 
 export async function GET(req) {
   try {
-    const session = await getServerSession(authOptions)
+    const authUser = await getAuthenticatedUser(req);
 
-    if (!session?.user?.email) {
-      return NextResponse.json({ message: "Unauthorized" }, { status: 401 })
+    if (!authUser?.email) {
+      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
-    const { db } = await connectToDatabase()
-    const user = await db.collection("users").findOne(
-      { email: session.user.email },
-      { projection: { password: 0 } }
-    )
+    const { db } = await connectToDatabase();
+    const userDoc = await db
+      .collection("users")
+      .findOne({ email: authUser.email });
 
-    if (!user) {
-      return NextResponse.json({ message: "User not found" }, { status: 404 })
+    if (!userDoc) {
+      return NextResponse.json({ message: "User not found" }, { status: 404 });
     }
 
-    return NextResponse.json({ user })
+    const hasPassword = Boolean(userDoc.password);
+    const { password: _password, ...user } = userDoc;
+
+    return NextResponse.json({ user, hasPassword });
   } catch (err) {
-    console.error("Profile GET error:", err)
-    return NextResponse.json({ message: "Internal server error" }, { status: 500 })
+    console.error("Profile GET error:", err);
+    return NextResponse.json(
+      { message: "Internal server error" },
+      { status: 500 }
+    );
   }
 }
 
 export async function PUT(req) {
   try {
-    const session = await getServerSession(authOptions);
+    const authUser = await getAuthenticatedUser(req);
 
-    if (!session?.user?.email) {
+    if (!authUser?.email) {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
     const body = await req.json();
-    const { name, email, oldPass, newPass } = body;
-
-    if (!oldPass) {
-      return NextResponse.json({ message: "Old Password is required." }, { status: 400 });
-    }
-
-    if (!newPass) {
-      return NextResponse.json({ message: "New Password is required." }, { status: 400 });
-    }
+    const { name, oldPass, newPass } = body;
 
     const { db } = await connectToDatabase();
-
-    // 1️⃣ FETCH USER
-    const user = await db.collection("users").findOne({ email: session.user.email });
+    const user = await db
+      .collection("users")
+      .findOne({ email: authUser.email });
 
     if (!user) {
       return NextResponse.json({ message: "User not found" }, { status: 404 });
     }
 
-    // 2️⃣ CHECK OLD PASSWORD
-    const isOldCorrect = await bcrypt.compare(oldPass, user.password);
+    const updates = {};
 
-    if (!isOldCorrect) {
-      return NextResponse.json({ message: "Old password is incorrect" }, { status: 400 });
+    if (typeof name === "string" && name.trim().length > 0) {
+      updates.name = name.trim();
     }
 
-    // 3️⃣ HASH NEW PASSWORD
-    const hashedNewPassword = await bcrypt.hash(newPass, 10);
+    if (newPass) {
+      if (user.password) {
+        if (!oldPass) {
+          return NextResponse.json(
+            { message: "Old Password is required." },
+            { status: 400 }
+          );
+        }
 
-    // 4️⃣ UPDATE DB
-    const result = await db.collection("users").updateOne(
-      { email: session.user.email },
-      {
-        $set: {
-          name,
-          password: hashedNewPassword,
-        },
+        const isOldCorrect = await bcrypt.compare(oldPass, user.password);
+        if (!isOldCorrect) {
+          return NextResponse.json(
+            { message: "Old password is incorrect" },
+            { status: 400 }
+          );
+        }
       }
-    );
+
+      updates.password = await bcrypt.hash(newPass, 10);
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json(
+        { message: "No changes provided" },
+        { status: 400 }
+      );
+    }
+
+    const result = await db
+      .collection("users")
+      .updateOne({ email: authUser.email }, { $set: updates });
 
     if (result.modifiedCount === 0) {
       return NextResponse.json({ message: "No changes made" }, { status: 400 });
     }
 
-    return NextResponse.json({ message: "Profile updated successfully" });
+    return NextResponse.json({
+      message: "Profile updated successfully",
+      hasPassword: Boolean(updates.password || user.password),
+    });
   } catch (error) {
     console.error("Profile update error:", error);
-    return NextResponse.json({ message: "Internal server error" }, { status: 500 });
+    return NextResponse.json(
+      { message: "Internal server error" },
+      { status: 500 }
+    );
   }
 }

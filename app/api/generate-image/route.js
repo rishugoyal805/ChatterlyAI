@@ -1,23 +1,31 @@
 export const runtime = "nodejs";
 
-
 import axios from "axios";
+import { getAuthenticatedUser } from "@/lib/auth";
 
 export async function POST(req) {
   try {
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     const { prompt } = await req.json();
 
-    if (!prompt) {
+    if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
       return new Response(JSON.stringify({ error: "No prompt provided" }), {
         status: 400,
+        headers: { "Content-Type": "application/json" },
       });
     }
 
     const HF_API_KEY = process.env.HF_API_KEY;
 
     const response = await axios.post(
-      // "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
-        "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-dev",
+      "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-dev",
       { inputs: prompt },
       {
         headers: {
@@ -30,8 +38,6 @@ export async function POST(req) {
       }
     );
 
-    // console.log("HF STATUS:", response.status);
-
     if (response.status !== 200) {
       let text = "";
       try {
@@ -42,12 +48,18 @@ export async function POST(req) {
 
     const base64 = Buffer.from(response.data).toString("base64");
 
-    return new Response(JSON.stringify({ image: `data:image/png;base64,${base64}` }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    return new Response(
+      JSON.stringify({ image: `data:image/png;base64,${base64}` }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
   } catch (e) {
     console.error("HF ROUTE ERROR:", e.message);
-    return new Response(JSON.stringify({ error: e.message }), { status: 500 });
+    return new Response(JSON.stringify({ error: e.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 }

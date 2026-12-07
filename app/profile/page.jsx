@@ -48,6 +48,7 @@ export default function ProfilePage() {
   const [success, setSuccess] = useState("");
   const router = useRouter();
   const [user, setUser] = useState({ name: "", image: "" });
+  const [hasPassword, setHasPassword] = useState(true);
 
   useEffect(() => {
     fetchProfile();
@@ -73,7 +74,16 @@ export default function ProfilePage() {
       const response = await fetch("/api/profile"); // ❌ No headers needed
       const data = await response.json();
       if (response.ok) {
-        setFormData(data.user);
+        setFormData((prev) => ({
+          ...prev,
+          ...data.user,
+          oldPass: "",
+          newPass: "",
+          confirmPass: "",
+        }));
+        if (typeof data.hasPassword === "boolean") {
+          setHasPassword(data.hasPassword);
+        }
       }
     } catch (error) {
       console.error("Error fetching profile:", error);
@@ -106,20 +116,26 @@ export default function ProfilePage() {
     setError("");
     setSuccess("");
 
-    if (!formData.oldPass) {
-      setError("Old Password is required.");
-      setIsSaving(false);
-      return;
-    }
-    if (!formData.newPass) {
-      setError("New Password is required.");
-      setIsSaving(false);
-      return;
-    }
-    if (!allGood) {
-      setError("New password does not meet all requirements.");
-      setIsSaving(false);
-      return;
+    const wantsPasswordChange = Boolean(
+      formData.newPass || formData.confirmPass || formData.oldPass
+    );
+
+    if (wantsPasswordChange) {
+      if (hasPassword && !formData.oldPass) {
+        setError("Old Password is required.");
+        setIsSaving(false);
+        return;
+      }
+      if (!formData.newPass) {
+        setError("New Password is required.");
+        setIsSaving(false);
+        return;
+      }
+      if (!allGood) {
+        setError("New password does not meet all requirements.");
+        setIsSaving(false);
+        return;
+      }
     }
 
     try {
@@ -129,13 +145,21 @@ export default function ProfilePage() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${localStorage.getItem("token")}`,
         },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          name: formData.name,
+          oldPass: formData.oldPass || "",
+          newPass: formData.newPass || "",
+        }),
       });
 
       const data = await response.json();
 
       if (response.ok) {
         setSuccess("Profile updated successfully!");
+        if (typeof data.hasPassword === "boolean") {
+          setHasPassword(data.hasPassword);
+        }
+        setUser((prev) => ({ ...prev, name: formData.name }));
         setFormData((prev) => ({
           ...prev,
           oldPass: "",
@@ -356,24 +380,27 @@ return (
 
                 {/* Divider */}
                 <div className="h-px bg-[#D6CFBF] my-1" />
-                <p className="text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em]">Change password</p>
+                <p className="text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em]">
+                  {hasPassword ? "Change password (optional)" : "Set a password (optional)"}
+                </p>
 
                 {/* Old password */}
-                <div>
-                  <label htmlFor="oldPass" className="flex items-center gap-1.5 text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1.5">
-                    <Lock size={12} /> Current password
-                  </label>
-                  <input
-                    type="password"
-                    id="oldPass"
-                    name="oldPass"
-                    value={formData.oldPass}
-                    onChange={handleChange}
-                    required
-                    placeholder="Enter current password"
-                    className="form-input"
-                  />
-                </div>
+                {hasPassword && (
+                  <div>
+                    <label htmlFor="oldPass" className="flex items-center gap-1.5 text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1.5">
+                      <Lock size={12} /> Current password
+                    </label>
+                    <input
+                      type="password"
+                      id="oldPass"
+                      name="oldPass"
+                      value={formData.oldPass || ""}
+                      onChange={handleChange}
+                      placeholder="Enter current password"
+                      className="form-input"
+                    />
+                  </div>
+                )}
 
                 {/* New password */}
                 <div>
@@ -384,9 +411,8 @@ return (
                     type="password"
                     id="newPass"
                     name="newPass"
-                    value={formData.newPass}
+                    value={formData.newPass || ""}
                     onChange={handleChange}
-                    required
                     placeholder="Enter new password"
                     className="form-input"
                   />
@@ -401,9 +427,8 @@ return (
                     type="password"
                     id="confirmPass"
                     name="confirmPass"
-                    value={formData.confirmPass}
+                    value={formData.confirmPass || ""}
                     onChange={handleChange}
-                    required
                     placeholder="Confirm new password"
                     className="form-input"
                   />

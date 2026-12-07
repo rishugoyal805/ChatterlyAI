@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
+import {
+  getAuthenticatedDbUser,
+  isChatOwner,
+  isValidObjectId,
+} from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
   try {
     const { convoId, index } = await req.json();
- 
-    if (!convoId || index === undefined || !ObjectId.isValid(convoId)) {
-      // console.log("Invalid convoId or index:", { convoId, index });
+
+    if (!isValidObjectId(convoId) || typeof index !== "number") {
       return NextResponse.json(
         { success: false, message: "Invalid convoId or index" },
         { status: 400 }
@@ -15,8 +19,24 @@ export async function POST(req) {
     }
 
     const { db } = await connectToDatabase();
+    const currentUser = await getAuthenticatedDbUser(db, req);
+    if (!currentUser) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      );
+    }
 
-    // 1️⃣ Find the conversation
+    const chatDoc = await db
+      .collection("chats")
+      .findOne({ convoId: new ObjectId(convoId) });
+    if (chatDoc && !isChatOwner(chatDoc, currentUser._id)) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden" },
+        { status: 403 }
+      );
+    }
+
     const convo = await db
       .collection("conversations")
       .findOne({ _id: new ObjectId(convoId) });
@@ -31,14 +51,12 @@ export async function POST(req) {
     const messagesArray = convo.messages || [];
 
     if (index < 0 || index >= messagesArray.length) {
-      // console.log("Invalid index:", index);
       return NextResponse.json(
         { success: false, message: "Invalid index" },
         { status: 400 }
       );
     }
 
-    // 2️⃣ Identify messages below the given index
     const messagesToDelete = messagesArray.slice(index + 1);
 
     if (messagesToDelete.length === 0) {
@@ -48,25 +66,21 @@ export async function POST(req) {
       });
     }
 
-    // 3️⃣ Collect all message IDs to remove from the messages collection
-    const messageIdsToDelete = messagesToDelete.flatMap((pair) => [
-      pair.userMessageId,
-      pair.aiResponseId,
-    ]);
+    const messageIdsToDelete = messagesToDelete
+      .flatMap((pair) => [pair.userMessageId, pair.aiResponseId])
+      .filter(Boolean);
 
-    // 4️⃣ Remove those message pairs from the conversation
     await db.collection("conversations").updateOne(
       { _id: new ObjectId(convoId) },
       {
         $set: {
-          messages: messagesArray.slice(0, index + 1), // keep only messages up to edited index
+          messages: messagesArray.slice(0, index + 1),
         },
       }
     );
 
-    // 5️⃣ Delete messages from the messages collection
     await db.collection("messages").deleteMany({
-      _id: { $in: messageIdsToDelete.filter(Boolean) },
+      _id: { $in: messageIdsToDelete },
     });
 
     return NextResponse.json({
@@ -75,7 +89,7 @@ export async function POST(req) {
       deletedCount: messageIdsToDelete.length,
     });
   } catch (error) {
-    // console.error("Error deleting messages below index:", error);
+    console.error("Error deleting messages below index:", error);
     return NextResponse.json(
       { success: false, message: "Server error" },
       { status: 500 }

@@ -1,13 +1,18 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
+import {
+  getAuthenticatedDbUser,
+  isChatOwner,
+  isValidObjectId,
+} from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function GET(req) {
-  try { 
+  try {
     const { searchParams } = new URL(req.url);
-    const convoId = searchParams.get("convoId"); 
+    const convoId = searchParams.get("convoId");
 
-    if (!convoId || !ObjectId.isValid(convoId)) {
+    if (!isValidObjectId(convoId)) {
       return NextResponse.json(
         { error: "Invalid or missing convoId" },
         { status: 400 }
@@ -15,6 +20,17 @@ export async function GET(req) {
     }
 
     const { db } = await connectToDatabase();
+    const currentUser = await getAuthenticatedDbUser(db, req);
+    if (!currentUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const chatDoc = await db
+      .collection("chats")
+      .findOne({ convoId: new ObjectId(convoId) });
+    if (chatDoc && !isChatOwner(chatDoc, currentUser._id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
     const conversation = await db.collection("conversations").findOne({
       _id: new ObjectId(convoId),
@@ -26,14 +42,18 @@ export async function GET(req) {
 
     const messages = await Promise.all(
       conversation.messages.map(async ({ userMessageId, aiResponseId }) => {
-        const userMsg = await db
-          .collection("messages")
-          .findOne({ _id: new ObjectId(userMessageId) });
-        const aiMsg = await db
-          .collection("messages")
-          .findOne({ _id: new ObjectId(aiResponseId) });
+        const userMsg = userMessageId
+          ? await db
+              .collection("messages")
+              .findOne({ _id: new ObjectId(userMessageId) })
+          : null;
+        const aiMsg = aiResponseId
+          ? await db
+              .collection("messages")
+              .findOne({ _id: new ObjectId(aiResponseId) })
+          : null;
         return {
-         user: {
+          user: {
             id: userMsg?._id?.toString() || null,
             text: userMsg?.text || "[Missing User Message]",
             senderName: userMsg?.senderName || "User",

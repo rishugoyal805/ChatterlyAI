@@ -1,46 +1,50 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/app/api/auth/[...nextauth]/route";
+import { getAuthenticatedDbUser } from "@/lib/auth";
 import { ObjectId } from "mongodb";
- 
-export async function GET() {
-  try {
-    const session = await getServerSession(authOptions);
 
-    if (!session?.user?.email) {
+export async function GET(req) {
+  try {
+    const { db } = await connectToDatabase();
+    const user = await getAuthenticatedDbUser(db, req);
+
+    if (!user) {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
-    const { db } = await connectToDatabase();
-
-    // 1. Find the user
-    const user = await db
-      .collection("users")
-      .findOne({ email: session.user.email });
-
-    if (!user || !user.chats_arr || user.chats_arr.length === 0) {
+    if (!Array.isArray(user.chats_arr) || user.chats_arr.length === 0) {
       return NextResponse.json({ chats: [] });
     }
 
-    // 2. Fetch chats using chat IDs from user's chats_arr
-    const chatIds = user.chats_arr.map((id) => new ObjectId(id));
+    const chatIds = user.chats_arr
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    if (chatIds.length === 0) {
+      return NextResponse.json({ chats: [] });
+    }
+
     const chats = await db
       .collection("chats")
       .find({ _id: { $in: chatIds } })
-      .project({ name: 1, convoId: 1, lastModified: 1, priority: 1, owners: 1 }) // keep projection normal
-      .sort({
-        priority: { $eq: "high" } ? -1 : 1, // not valid, so use below
-        priority: 1, // sort by priority: "high" first if mapped to a sort value
-        lastModified: -1, // latest first
-      })
+      .project({ name: 1, convoId: 1, lastModified: 1, priority: 1, owners: 1 })
       .toArray();
-       
-      const chatsWithCount = chats.map((chat) => ({
+
+    chats.sort((a, b) => {
+      const aHigh = a.priority === "high" ? 1 : 0;
+      const bHigh = b.priority === "high" ? 1 : 0;
+      if (aHigh !== bHigh) return bHigh - aHigh;
+
+      const aTime = a.lastModified ? new Date(a.lastModified).getTime() : 0;
+      const bTime = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+      return bTime - aTime;
+    });
+
+    const chatsWithCount = chats.map((chat) => ({
       ...chat,
-      ownersCount: chat.owners.length,
+      ownersCount: Array.isArray(chat.owners) ? chat.owners.length : 0,
     }));
-    // console.log("Fetched chats with owners count:", chatsWithCount);
+
     return NextResponse.json({ chats: chatsWithCount });
   } catch (error) {
     console.error("Error fetching user chats:", error);

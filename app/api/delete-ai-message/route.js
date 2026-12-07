@@ -1,39 +1,70 @@
-import { NextResponse } from 'next/server';
-import { connectToDatabase } from '@/lib/mongodb';
-import { ObjectId } from 'mongodb';
+import { NextResponse } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
+import {
+  getAuthenticatedDbUser,
+  isChatOwner,
+  isValidObjectId,
+} from "@/lib/auth";
+import { ObjectId } from "mongodb";
 
 export async function POST(req) {
   try {
     const { messageId, convoId } = await req.json();
 
-    if (!messageId || !convoId || !ObjectId.isValid(messageId) || !ObjectId.isValid(convoId)) {
-      return NextResponse.json({ success: false, message: 'Invalid messageId or convoId' }, { status: 400 });
+    if (!isValidObjectId(messageId) || !isValidObjectId(convoId)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid messageId or convoId" },
+        { status: 400 }
+      );
     }
 
     const { db } = await connectToDatabase();
-
-    const convo = await db.collection('conversations').findOne({ _id: new ObjectId(convoId) });
-
-    if (!convo) {
-      return NextResponse.json({ success: false, message: 'Conversation not found' }, { status: 404 });
+    const currentUser = await getAuthenticatedDbUser(db, req);
+    if (!currentUser) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      );
     }
 
-    // Find the message pair that includes the given messageId
-    const matchedPair = convo.messages.find(
+    const chatDoc = await db
+      .collection("chats")
+      .findOne({ convoId: new ObjectId(convoId) });
+    if (chatDoc && !isChatOwner(chatDoc, currentUser._id)) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden" },
+        { status: 403 }
+      );
+    }
+
+    const convo = await db
+      .collection("conversations")
+      .findOne({ _id: new ObjectId(convoId) });
+
+    if (!convo) {
+      return NextResponse.json(
+        { success: false, message: "Conversation not found" },
+        { status: 404 }
+      );
+    }
+
+    const matchedPair = convo.messages?.find(
       (pair) =>
         pair.userMessageId?.toString() === messageId ||
         pair.aiResponseId?.toString() === messageId
     );
 
     if (!matchedPair) {
-      return NextResponse.json({ success: false, message: 'Message pair not found in conversation' }, { status: 404 });
+      return NextResponse.json(
+        { success: false, message: "Message pair not found in conversation" },
+        { status: 404 }
+      );
     }
 
     const userMsgId = matchedPair.userMessageId;
     const aiMsgId = matchedPair.aiResponseId;
 
-    // 1. Remove the pair from the conversation.messages array
-    await db.collection('conversations').updateOne(
+    await db.collection("conversations").updateOne(
       { _id: new ObjectId(convoId) },
       {
         $pull: {
@@ -45,21 +76,33 @@ export async function POST(req) {
       }
     );
 
-    // 2. Delete both messages from messages collection
-    await db.collection('messages').deleteMany({
-      _id: { $in: [userMsgId, aiMsgId] },
+    await db.collection("messages").deleteMany({
+      _id: { $in: [userMsgId, aiMsgId].filter(Boolean) },
     });
 
-    // Notify socket server about deletion
-    await fetch("https://chatterly-backend-2-es62.onrender.com/emit-delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomId: convoId, messageId }),
-    });
+    const aiSocketUrl =
+      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
+      "https://chatterly-backend-2-es62.onrender.com";
 
-    return NextResponse.json({ success: true, message: 'Messages deleted successfully' });
+    try {
+      await fetch(`${aiSocketUrl}/emit-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: convoId, messageId }),
+      });
+    } catch (socketErr) {
+      console.error("Socket delete notify failed:", socketErr.message);
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Messages deleted successfully",
+    });
   } catch (error) {
-    console.error('Error deleting AI message pair:', error);
-    return NextResponse.json({ success: false, message: 'Server error' }, { status: 500 });
+    console.error("Error deleting AI message pair:", error);
+    return NextResponse.json(
+      { success: false, message: "Server error" },
+      { status: 500 }
+    );
   }
 }
