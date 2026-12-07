@@ -29,7 +29,13 @@ export async function POST(req) {
         { $push: { chats_arr: chatResult.insertedId } }
       );
 
-    return NextResponse.json({ convoId: convoResult.insertedId.toString() });
+    return NextResponse.json({
+      _id: chatResult.insertedId.toString(),
+      convoId: convoResult.insertedId.toString(),
+      name: "New Chat",
+      priority: "normal",
+      ownersCount: 1,
+    });
   } catch (error) {
     console.error("Error creating new chat:", error);
     return NextResponse.json(

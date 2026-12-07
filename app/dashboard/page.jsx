@@ -23,6 +23,8 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { getSession } from "next-auth/react";
+import NotificationBell from "@/components/NotificationBell";
+import GlobalSearchModal from "@/components/GlobalSearchModal";
 
 export default function Dashboard() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -32,6 +34,9 @@ export default function Dashboard() {
   const [userEmail, setUserEmail] = useState("");
   const router = useRouter();
   const [activeTab, setActiveTab] = useState("friends");
+  const [messageQuery, setMessageQuery] = useState("");
+  const [messageResults, setMessageResults] = useState({ aiResults: [], friendResults: [] });
+  const [isSearchingMessages, setIsSearchingMessages] = useState(false);
   const sidebarRef = useRef(null);
   useEffect(() => {
     const fetchSession = async () => {
@@ -85,6 +90,32 @@ export default function Dashboard() {
   useEffect(() => {
     loadAllLists();
   }, [userEmail]);
+
+  useEffect(() => {
+    const q = messageQuery.trim();
+    if (q.length < 2) {
+      setMessageResults({ aiResults: [], friendResults: [] });
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setIsSearchingMessages(true);
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        if (res.ok) {
+          const data = await res.json();
+          setMessageResults({
+            aiResults: data.aiResults || [],
+            friendResults: data.friendResults || [],
+          });
+        }
+      } catch {
+        // ignore search errors
+      } finally {
+        setIsSearchingMessages(false);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [messageQuery]);
 
   const filteredFriends = friends.filter((f) =>
     (f.name || f.email).toLowerCase().includes(searchFriend.toLowerCase())
@@ -298,17 +329,30 @@ return (
               <h1 className="serif text-[1.25rem] text-[#1C1F1A] tracking-tight">Dashboard</h1>
             </div>
 
-            <Link href="/profile">
-              <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
-                {user?.image ? (
-                  <img src={user.image} alt="User" className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full bg-[#3A4A3A] flex items-center justify-center">
-                    <User size={14} className="text-[#F3EDE1]" />
-                  </div>
-                )}
-              </div>
-            </Link>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("open-global-search"))}
+                className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#7A7568] hover:text-[#1C1F1A] hover:border-[#7A8F6F] transition cursor-pointer"
+                title="Search all chats (Ctrl+K)"
+              >
+                <Search size={13} />
+                <span>Search</span>
+                <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-[#F3EDE1] border border-[#E8E2D6] text-[#7A7568]">Ctrl+K</kbd>
+              </button>
+              <NotificationBell onFriendAccepted={() => loadAllLists()} />
+              <Link href="/profile">
+                <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
+                  {user?.image ? (
+                    <img src={user.image} alt="User" className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full bg-[#3A4A3A] flex items-center justify-center">
+                      <User size={14} className="text-[#F3EDE1]" />
+                    </div>
+                  )}
+                </div>
+              </Link>
+            </div>
           </header>
 
           {/* Content */}
@@ -370,6 +414,12 @@ return (
               >
                 <Sparkles size={14} /> AI Chats
               </button>
+              <button
+                onClick={() => setActiveTab("search")}
+                className={`tab-btn ${activeTab === "search" ? "active" : ""}`}
+              >
+                <Search size={14} /> Search Messages
+              </button>
             </div>
 
             {/* Tab content */}
@@ -405,13 +455,18 @@ return (
                       </div>
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0 ml-3">
+                      {f.unreadCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-[11px] font-medium">
+                          {f.unreadCount} new
+                        </span>
+                      )}
                       <p className="text-xs text-[#C4BDB0]">{new Date(f.lastModified).toLocaleDateString()}</p>
                       <ChevronRight size={16} className="item-chevron" />
                     </div>
                   </div>
                 ))}
               </div>
-            ) : (
+            ) : activeTab === "ai" ? (
               <div className="space-y-3">
                 <div className="search-wrap mb-4">
                   <Search size={15} />
@@ -449,10 +504,68 @@ return (
                   </div>
                 ))}
               </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="search-wrap mb-4">
+                  <Search size={15} />
+                  <input
+                    type="text"
+                    placeholder="Search across all AI and friend messages…"
+                    value={messageQuery}
+                    onChange={(e) => setMessageQuery(e.target.value)}
+                    className="search-input"
+                  />
+                </div>
+                {isSearchingMessages && (
+                  <p className="text-xs text-[#A09B92] py-2">Searching messages…</p>
+                )}
+                {!isSearchingMessages && messageQuery.trim().length >= 2 &&
+                  messageResults.aiResults.length === 0 &&
+                  messageResults.friendResults.length === 0 && (
+                    <p className="text-sm text-[#C4BDB0] py-4">No matching messages found.</p>
+                )}
+                {messageResults.aiResults.map((item) => (
+                  <div
+                    key={`ai-${item.messageId}`}
+                    onClick={() => router.push(`/ask-doubt?convoId=${item.convoId}`)}
+                    className="list-item"
+                  >
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <div className="item-avatar item-avatar-ai">
+                        <Sparkles size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[#1C1F1A] truncate">{item.chatName}</p>
+                        <p className="text-xs text-[#7A7568] truncate">{item.snippet}</p>
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="item-chevron" />
+                  </div>
+                ))}
+                {messageResults.friendResults.map((item) => (
+                  <div
+                    key={`fr-${item.messageId}`}
+                    onClick={() => router.push(`/chat?chatboxId=${item.chatboxId}`)}
+                    className="list-item"
+                  >
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <div className="item-avatar item-avatar-friends">
+                        <Users size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[#1C1F1A] truncate">{item.friendName}</p>
+                        <p className="text-xs text-[#7A7568] truncate">{item.snippet}</p>
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="item-chevron" />
+                  </div>
+                ))}
+              </div>
             )}
           </main>
         </div>
       </div>
+      <GlobalSearchModal />
     </>
   );
 }

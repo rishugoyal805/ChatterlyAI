@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
+import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function GET(req) {
@@ -29,7 +29,12 @@ export async function GET(req) {
       return NextResponse.json({ error: "Chatbox not found" }, { status: 404 });
     }
 
-    if (!chatbox.participants?.includes(authUser.email)) {
+    if (
+      !isParticipant(chatbox, authUser.email) ||
+      chatbox.deletedBy?.some(
+        (e) => String(e).toLowerCase() === authUser.email.toLowerCase()
+      )
+    ) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

@@ -27,7 +27,14 @@ export async function GET(req) {
     const chats = await db
       .collection("chats")
       .find({ _id: { $in: chatIds } })
-      .project({ name: 1, convoId: 1, lastModified: 1, priority: 1, owners: 1 })
+      .project({
+        name: 1,
+        convoId: 1,
+        lastModified: 1,
+        priority: 1,
+        owners: 1,
+        isPublic: 1,
+      })
       .toArray();
 
     chats.sort((a, b) => {

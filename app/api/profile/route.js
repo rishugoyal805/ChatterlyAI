@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser } from "@/lib/auth";
-import { validatePasswordStrength } from "@/lib/validation";
+import { findUserByEmail, validatePasswordStrength } from "@/lib/validation";
 import bcrypt from "bcryptjs";
 
 export async function GET(req) {
@@ -13,9 +13,7 @@ export async function GET(req) {
     }
 
     const { db } = await connectToDatabase();
-    const userDoc = await db
-      .collection("users")
-      .findOne({ email: authUser.email });
+    const userDoc = await findUserByEmail(db, authUser.email);
 
     if (!userDoc) {
       return NextResponse.json({ message: "User not found" }, { status: 404 });
@@ -46,9 +44,7 @@ export async function PUT(req) {
     const { name, oldPass, newPass } = body;
 
     const { db } = await connectToDatabase();
-    const user = await db
-      .collection("users")
-      .findOne({ email: authUser.email });
+    const user = await findUserByEmail(db, authUser.email);
 
     if (!user) {
       return NextResponse.json({ message: "User not found" }, { status: 404 });
@@ -100,7 +96,7 @@ export async function PUT(req) {
 
     const result = await db
       .collection("users")
-      .updateOne({ email: authUser.email }, { $set: updates });
+      .updateOne({ _id: user._id }, { $set: updates });
 
     if (result.modifiedCount === 0) {
       return NextResponse.json({ message: "No changes made" }, { status: 400 });

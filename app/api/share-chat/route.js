@@ -60,6 +60,16 @@ export async function POST(req) {
       { $addToSet: { chats_arr: chatId } }
     );
 
+    await db.collection("notifications").insertOne({
+      userEmail: targetUser.email,
+      type: "chat_shared",
+      title: "AI chat shared with you",
+      body: `${currentUser.name || currentUser.email} shared "${chatDoc.name || "Untitled Chat"}" with you.`,
+      refId: chatDoc.convoId.toString(),
+      read: false,
+      createdAt: new Date(),
+    });
+
     const aiSocketUrl =
       process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
       "https://chatterly-backend-2-es62.onrender.com";

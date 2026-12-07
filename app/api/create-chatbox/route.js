@@ -50,6 +50,33 @@ export async function POST(req) {
     });
 
     if (existing) {
+      if (existing.deletedBy?.includes(effectiveUserEmail)) {
+        await db.collection("chatboxes").updateOne(
+          { _id: existing._id },
+          { $pull: { deletedBy: effectiveUserEmail } }
+        );
+        await db.collection("users").updateOne(
+          { email: effectiveUserEmail },
+          {
+            $addToSet: {
+              frnd_arr: {
+                chatbox_id: existing._id,
+                email: actualFriendEmail,
+                name: friendName || "",
+                lastModified: new Date(),
+              },
+            },
+          }
+        );
+        return NextResponse.json({
+          success: true,
+          chatbox: existing,
+          friend: {
+            email: friend.email,
+            name: friendName,
+          },
+        });
+      }
       return NextResponse.json({
         success: false,
         message: "Chat already exists.",

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
+import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -10,7 +10,7 @@ export async function POST(req) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { senderEmail, roomId, text } = await req.json();
+    const { senderEmail, roomId, text, replyTo = null } = await req.json();
 
     if (
       !isValidObjectId(roomId) ||
@@ -37,7 +37,7 @@ export async function POST(req) {
       return NextResponse.json({ error: "Chatbox not found" }, { status: 404 });
     }
 
-    if (!chatbox.participants?.includes(authUser.email)) {
+    if (!isParticipant(chatbox, authUser.email)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -46,6 +46,16 @@ export async function POST(req) {
       senderEmail: authUser.email,
       text,
       timestamp: new Date(),
+      readBy: [authUser.email],
+      ...(replyTo && typeof replyTo === "object" && replyTo.text
+        ? {
+            replyTo: {
+              messageId: replyTo.messageId ? String(replyTo.messageId) : null,
+              senderName: String(replyTo.senderName || "User"),
+              text: String(replyTo.text).slice(0, 180),
+            },
+          }
+        : {}),
     };
 
     await db.collection("frnd_msg").insertOne(message);

@@ -1,5 +1,9 @@
 import { connectToDatabase } from "@/lib/mongodb";
-import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
+import {
+  getAuthenticatedUser,
+  isParticipant,
+  isValidObjectId,
+} from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -26,10 +30,14 @@ export async function POST(req) {
 
     const { db } = await connectToDatabase();
 
-    const authorizedChatbox = await db.collection("chatboxes").findOne({
-      participants: authUser.email,
-      messages: { $in: [...objectIds, ...stringIds] },
-    });
+    const candidateChatboxes = await db
+      .collection("chatboxes")
+      .find({ messages: { $in: [...objectIds, ...stringIds] } })
+      .toArray();
+
+    const authorizedChatbox = candidateChatboxes.find((cb) =>
+      isParticipant(cb, authUser.email)
+    );
 
     if (!authorizedChatbox) {
       return Response.json({ error: "Forbidden" }, { status: 403 });

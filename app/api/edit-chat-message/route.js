@@ -33,7 +33,9 @@ export async function POST(req) {
       );
     }
 
-    if (message.senderEmail !== authUser.email) {
+    if (
+      message.senderEmail?.toLowerCase() !== authUser.email?.toLowerCase()
+    ) {
       return NextResponse.json(
         { success: false, error: "Forbidden" },
         { status: 403 }

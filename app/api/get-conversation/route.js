@@ -84,12 +84,16 @@ export async function GET(req) {
             senderName: userMsg?.senderName || "User",
             isImg: userMsg?.isImg ?? false,
             imageUrl: userMsg?.imageUrl ?? null,
+            replyTo: userMsg?.replyTo ?? null,
+            reactions: userMsg?.reactions ?? [],
           },
           ai: {
             id: aiMsg?._id?.toString() || null,
             text: aiMsg?.text || "[Missing AI Response]",
             isImg: aiMsg?.isImg ?? false,
             imageUrl: aiMsg?.imageUrl ?? null,
+            replyTo: aiMsg?.replyTo ?? null,
+            reactions: aiMsg?.reactions ?? [],
           },
         };
       }

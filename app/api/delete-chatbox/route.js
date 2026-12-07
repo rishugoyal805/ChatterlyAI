@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
+import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -43,41 +43,80 @@ export async function POST(req) {
       );
     }
 
-    if (!chatbox.participants?.includes(authUser.email)) {
+    if (!isParticipant(chatbox, authUser.email)) {
       return NextResponse.json(
         { success: false, message: "Forbidden" },
         { status: 403 }
       );
     }
 
-    if (Array.isArray(chatbox.messages) && chatbox.messages.length > 0) {
-      const messageIds = chatbox.messages
-        .filter((msgId) =>
-          msgId instanceof ObjectId ? true : isValidObjectId(String(msgId))
-        )
-        .map((msgId) =>
-          typeof msgId === "string" ? new ObjectId(msgId) : msgId
-        );
+    // Track per-user deletion while keeping chat visible to other participants
+    const existingDeletedBy = Array.isArray(chatbox.deletedBy)
+      ? chatbox.deletedBy
+      : [];
+    const nextDeletedSet = new Set([
+      ...existingDeletedBy.map((e) => String(e).toLowerCase()),
+      authUser.email.toLowerCase(),
+    ]);
 
-      if (messageIds.length > 0) {
-        await db
-          .collection("frnd_msg")
-          .deleteMany({ _id: { $in: messageIds } });
+    const allDeleted =
+      Array.isArray(chatbox.participants) &&
+      chatbox.participants.length > 0 &&
+      chatbox.participants.every((p) =>
+        nextDeletedSet.has(String(p).toLowerCase())
+      );
+
+    if (allDeleted) {
+      // Deleted from all ends -> permanently delete messages and chatbox
+      if (Array.isArray(chatbox.messages) && chatbox.messages.length > 0) {
+        const messageIds = chatbox.messages
+          .filter((msgId) =>
+            msgId instanceof ObjectId ? true : isValidObjectId(String(msgId))
+          )
+          .map((msgId) =>
+            typeof msgId === "string" ? new ObjectId(msgId) : msgId
+          );
+
+        if (messageIds.length > 0) {
+          await db
+            .collection("frnd_msg")
+            .deleteMany({ _id: { $in: messageIds } });
+        }
       }
+
+      await db.collection("chatboxes").deleteOne({ _id: chatObjectId });
+      await db
+        .collection("users")
+        .updateMany({}, { $pull: { frnd_arr: { chatbox_id: chatObjectId } } });
+
+      return NextResponse.json({
+        success: true,
+        permanentlyDeleted: true,
+        message: "Chat and related messages permanently deleted.",
+      });
     }
 
-    await db.collection("chatboxes").deleteOne({ _id: chatObjectId });
+    await db
+      .collection("chatboxes")
+      .updateOne(
+        { _id: chatObjectId },
+        { $addToSet: { deletedBy: authUser.email } }
+      );
 
     await db
       .collection("users")
-      .updateMany({}, { $pull: { frnd_arr: { chatbox_id: chatObjectId } } });
+      .updateOne(
+        { email: authUser.email },
+        { $pull: { frnd_arr: { chatbox_id: chatObjectId } } }
+      );
 
     return NextResponse.json({
       success: true,
-      message: "Chat and related messages deleted successfully.",
+      permanentlyDeleted: false,
+      message: "Chat deleted from your end.",
     });
   } catch (error) {
-    console.error("Error deleting chatbox and messages:", error);
+    console.error("Error deleting chatbox:", error);
     return NextResponse.json(
       { success: false, message: "Server error while deleting chat." },
       { status: 500 }

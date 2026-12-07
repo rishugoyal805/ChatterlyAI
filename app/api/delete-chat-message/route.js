@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
+import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -33,7 +33,7 @@ export async function POST(req) {
       );
     }
 
-    if (!chatbox.participants?.includes(authUser.email)) {
+    if (!isParticipant(chatbox, authUser.email)) {
       return NextResponse.json(
         { success: false, error: "Forbidden" },
         { status: 403 }
@@ -44,7 +44,11 @@ export async function POST(req) {
       .collection("frnd_msg")
       .findOne({ _id: new ObjectId(messageId) });
 
-    if (message && message.senderEmail !== authUser.email) {
+    const isAiMessage = Boolean(message?.isAI || message?.senderEmail === "AI");
+    const isOwnMessage =
+      message?.senderEmail?.toLowerCase() === authUser.email?.toLowerCase();
+
+    if (message && !isOwnMessage && !isAiMessage) {
       return NextResponse.json(
         { success: false, error: "Forbidden" },
         { status: 403 }

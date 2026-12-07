@@ -53,9 +53,12 @@ export async function POST(req) {
       .collection("conversations")
       .findOne({ _id: new ObjectId(convoId) });
 
-    const agenticBackendUrl =
+    const rawAgenticUrl =
       process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL ||
       process.env.NEXT_PUBLIC_BACKEND_URL;
+    const agenticBackendUrl = rawAgenticUrl
+      ? rawAgenticUrl.replace(/\/+$/, "")
+      : null;
 
     if (conversation?.messages?.length === 1 && agenticBackendUrl) {
       const messagesCollection = db.collection("messages");

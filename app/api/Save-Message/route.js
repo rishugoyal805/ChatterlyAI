@@ -18,6 +18,7 @@ export async function POST(req) {
       role,
       isImg = false,
       image = null,
+      replyTo = null,
     } = await req.json();
 
     if (!senderName || !text || !role) {
@@ -41,6 +42,15 @@ export async function POST(req) {
       isImg,
       imageUrl,
       timestamp: new Date(),
+      ...(replyTo && typeof replyTo === "object" && replyTo.text
+        ? {
+            replyTo: {
+              messageId: replyTo.messageId ? String(replyTo.messageId) : null,
+              senderName: String(replyTo.senderName || "User"),
+              text: String(replyTo.text).slice(0, 180),
+            },
+          }
+        : {}),
     });
 
     return NextResponse.json({

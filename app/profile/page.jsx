@@ -20,6 +20,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Lock } from "lucide-react";
 import { getSession } from "next-auth/react";
+import GlobalSearchModal from "@/components/GlobalSearchModal";
 
 // Reusable password rule component
 const PasswordCheck = ({ label, valid }) => (
@@ -471,6 +472,7 @@ return (
           </div>
         </main>
       </div>
+      <GlobalSearchModal />
     </div>
   );
 }

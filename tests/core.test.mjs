@@ -6,6 +6,8 @@ import {
   validatePasswordStrength,
 } from "../lib/validation.js";
 import { checkRateLimit, getClientIp } from "../lib/rate-limit.js";
+import { setTypingStatus, getTypingUsers } from "../lib/typing-store.js";
+import { ensureIndexes } from "../lib/mongodb.js";
 
 test("normalizeEmail trims and lowercases strings", () => {
   assert.equal(normalizeEmail("  User@Example.COM "), "user@example.com");
@@ -75,4 +77,42 @@ test("checkRateLimit fails open when Redis throws", async () => {
 
   const res = await checkRateLimit("k", 5, 60, brokenRedis);
   assert.deepEqual(res, { allowed: true, remaining: 5 });
+});
+
+test("typing store tracks active typers excluding caller and clears status", async () => {
+  const boxId = "box-test-1";
+  await setTypingStatus(boxId, "alice@example.com", true, 5);
+  await setTypingStatus(boxId, "bob@example.com", true, 5);
+
+  const forBob = await getTypingUsers(boxId, "bob@example.com");
+  assert.deepEqual(forBob, ["alice@example.com"]);
+
+  await setTypingStatus(boxId, "alice@example.com", false, 5);
+  const afterClear = await getTypingUsers(boxId, "bob@example.com");
+  assert.deepEqual(afterClear, []);
+});
+
+test("ensureIndexes creates expected indexes and tolerates individual warnings", async () => {
+  const created = [];
+  const mockDb = {
+    collection(name) {
+      return {
+        async createIndex(key, options) {
+          if (name === "notifications") {
+            throw new Error("IndexOptionsConflict");
+          }
+          created.push({ name, key, options });
+          return options.name;
+        },
+      };
+    },
+  };
+
+  const results = await ensureIndexes(mockDb);
+  assert.equal(results.length, 10);
+  assert.ok(created.some((entry) => entry.name === "users" && entry.options.unique));
+  assert.ok(created.some((entry) => entry.name === "chatboxes"));
+  assert.ok(
+    results.some((r) => r.collection === "notifications" && r.status === "warning")
+  );
 });

@@ -20,7 +20,15 @@ import {
   Trash2,
   Pin,
   Mail,
+  Download,
+  Globe,
+  Reply,
+  Sparkles,
+  Search,
 } from "lucide-react";
+import NotificationBell from "@/components/NotificationBell";
+import GlobalSearchModal from "@/components/GlobalSearchModal";
+import ShareChatModal from "@/components/ask-doubt/ShareChatModal";
 import { RiUnpinLine } from "react-icons/ri";
 import { TiPinOutline } from "react-icons/ti";
 import { Mic, MicOff } from "lucide-react";
@@ -47,6 +55,7 @@ import { useSearchParams } from "next/navigation";
 import React from "react";
 import { io } from "socket.io-client";
 import { toast } from "sonner";
+import { copyToClipboard } from "@/lib/clipboard";
 
 export default function AskDoubtClient() {
   const searchParams = useSearchParams();
@@ -78,6 +87,31 @@ export default function AskDoubtClient() {
   const [menuOpenId, setMenuOpenId] = useState(null);
   const socket = useRef(null);
   const [selectedConvoId, setSelectedConvoId] = useState(null);
+  const [aiMode, setAiMode] = useState("general");
+  const [replyingTo, setReplyingTo] = useState(null);
+  const [reactPickerId, setReactPickerId] = useState(null);
+  const [isTogglingPublic, setIsTogglingPublic] = useState(false);
+
+  const AI_MODES = [
+    { id: "general", label: "General", prefix: "" },
+    { id: "code", label: "Code Expert", prefix: "[Act as a senior software engineer. Provide clean, well-structured code and concise technical reasoning.]\n" },
+    { id: "tutor", label: "Study Tutor", prefix: "[Act as a patient tutor. Explain step-by-step with clear examples.]\n" },
+    { id: "summary", label: "Summarizer", prefix: "[Respond with a concise bullet-point summary highlighting key takeaways.]\n" },
+  ];
+
+  const STARTER_PROMPTS = [
+    { title: "Explain a concept", text: "Explain how WebSockets work step by step with a simple analogy." },
+    { title: "Review or debug code", text: "What are the best ways to avoid race conditions in React async effects?" },
+    { title: "Summarize notes", text: "Summarize the key differences between SQL and MongoDB in bullet points." },
+    { title: "Generate an image", text: "/img A calm sunlit botanical studio desk with a notebook and coffee" },
+  ];
+
+  const REACTION_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉"];
+
+  const formatPromptWithMode = (rawText) => {
+    const mode = AI_MODES.find((m) => m.id === aiMode);
+    return mode?.prefix ? `${mode.prefix}${rawText}` : rawText;
+  };
   //text message by speaking user
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef(null);
@@ -85,10 +119,18 @@ export default function AskDoubtClient() {
   // const searchParams = useSearchParams();
   // const convoId = searchParams.get("convoId");
   const messagesEndRef = useRef(null);
+  const prevScrollMetaRef = useRef({ convoId: null, count: 0 });
   const inputRef = useRef(null);
   const reNameRef = useRef(null);
   const router = useRouter();
-  const handleCopy = (text) => navigator.clipboard.writeText(text);
+  const handleCopy = async (text) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      toast.success("Copied to clipboard!");
+    } else {
+      toast.error("Could not copy to clipboard.");
+    }
+  };
   const sendToWhatsApp = (text) =>
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`);
   const sendToGmail = (text, recipientEmail) => {
@@ -137,6 +179,41 @@ export default function AskDoubtClient() {
       });
     });
 
+    socket.current.on("chat-renamed", ({ chatId, convoId: renamedConvoId, newName: updatedName }) => {
+      if (!updatedName) return;
+      setUser_ai_chats((prev) =>
+        prev.map((c) =>
+          (chatId && String(c._id) === String(chatId)) ||
+          (renamedConvoId && c.convoId === renamedConvoId)
+            ? { ...c, name: updatedName }
+            : c
+        )
+      );
+    });
+
+    socket.current.on("message-edited", ({ messageId, newText }) => {
+      if (!messageId) return;
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => String(m.id) === String(messageId));
+        if (idx === -1) return prev;
+        return [
+          ...prev.slice(0, idx),
+          { ...prev[idx], text: newText },
+        ];
+      });
+    });
+
+    socket.current.on("message-reacted", ({ messageId, reactions }) => {
+      if (!messageId) return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          String(m.id) === String(messageId)
+            ? { ...m, reactions: Array.isArray(reactions) ? reactions : m.reactions }
+            : m
+        )
+      );
+    });
+
     socket.current.on(
       "receive-message",
       ({ chatboxId, senderEmail, text, isImg, imageUrl }) => {
@@ -146,6 +223,7 @@ export default function AskDoubtClient() {
           ...prev,
           {
             role: senderEmail === "AI" ? "bot" : "user",
+            senderName: senderEmail === "AI" ? "ChatterlyAI" : senderEmail,
             text,
             isImg: !!isImg,
             imageUrl: isImg ? imageUrl : null,
@@ -154,10 +232,41 @@ export default function AskDoubtClient() {
       }
     );
 
+    socket.current.on("message-deleted", ({ messageId }) => {
+      if (!messageId) return;
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => String(m.id) === String(messageId));
+        if (idx === -1) return prev;
+        const toRemove = new Set([String(messageId)]);
+        if (prev[idx]?.role === "user" && prev[idx + 1]?.id) {
+          toRemove.add(String(prev[idx + 1].id));
+        }
+        return prev.filter((m) => !toRemove.has(String(m.id)));
+      });
+    });
+
     return () => {
+      socket.current.off("chat-shared-update");
+      socket.current.off("chat-renamed");
+      socket.current.off("message-edited");
+      socket.current.off("message-reacted");
+      socket.current.off("receive-message");
+      socket.current.off("message-deleted");
       socket.current.disconnect();
     };
   }, [userEmail, convoId]);
+
+  useEffect(() => {
+    const handleEscape = (e) => {
+      if (e.key !== "Escape") return;
+      setEditingIndex(null);
+      setEditingText("");
+      setReplyingTo(null);
+      setShowShare(false);
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, []);
 
   useEffect(() => {
     function handleClickOutside(event) {
@@ -267,7 +376,7 @@ export default function AskDoubtClient() {
       text.startsWith("/image");
 
     if (isImgRequest) {
-      await generateImage(text.replace(/^\/?img:?/i, "").trim());
+      await generateImage(text.replace(/^\/?(?:image|img):?/i, "").trim());
     } else {
       await sendMessage(text);
     }
@@ -286,10 +395,17 @@ export default function AskDoubtClient() {
     }
 
     // 1️⃣ Show user prompt in chat
-    const userMessage = { role: "user", text: prompt, isImg: false };
+    const tempUserId = `temp-${Date.now()}-${Math.random()}`;
+    const userMessage = {
+      id: tempUserId,
+      role: "user",
+      senderName: userEmail,
+      text: prompt,
+      isImg: false,
+    };
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
-    socket.current.emit("send-message", {
+    socket.current?.emit("send-message", {
       roomId: convoId,
       senderEmail: userEmail,
       text: prompt,
@@ -312,7 +428,16 @@ export default function AskDoubtClient() {
         }),
       });
 
-      const { insertedId: userMessageId } = await userRes.json();
+      const userData = await userRes.json();
+      if (!userRes.ok || !userData?.insertedId) {
+        throw new Error(userData?.error || "Failed to save message");
+      }
+      const userMessageId = userData.insertedId;
+      if (userMessageId) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempUserId ? { ...m, id: userMessageId } : m))
+        );
+      }
 
       // 3️⃣ Call HF API and get base64
       const imgRes = await fetch("/api/generate-image", {
@@ -326,8 +451,6 @@ export default function AskDoubtClient() {
         throw new Error(imgData?.error || "Failed to generate image");
       }
       const base64Image = imgData.image;
-      // console.log("BASE64 IMAGE:", base64Image);
-      // console.log("image DATA:", imgData);
 
       // 5️⃣ Save AI message (backend uploads to Cloudinary)
       const aiSave = await fetch("/api/Save-Message", {
@@ -341,22 +464,23 @@ export default function AskDoubtClient() {
           image: base64Image,
         }),
       });
-      // console.log("AI SAVE RESPONSE:", aiSave);
 
-      const { insertedId: aiResponseId, imageUrl } = await aiSave.json();
+      const aiSaveData = await aiSave.json();
+      if (!aiSave.ok || !aiSaveData?.insertedId) {
+        throw new Error(aiSaveData?.error || "Failed to save AI image");
+      }
+      const { insertedId: aiResponseId, imageUrl } = aiSaveData;
 
       // 4️⃣ UI update using Cloudinary URL
       const aiMessage = {
+        id: aiResponseId || `temp-ai-${Date.now()}`,
         role: "bot",
         text: prompt,
         imageUrl: imageUrl,
         isImg: true,
       };
-      // console.log("AI MESSAGE:", aiMessage);
       setMessages((prev) => [...prev, aiMessage]);
-      // console.log("IMAGE URL:", imageUrl);
-      // 🔥 FIXED socket emit → uses Cloudinary URL
-      socket.current.emit("send-message", {
+      socket.current?.emit("send-message", {
         roomId: convoId,
         senderEmail: "AI",
         text: prompt,
@@ -410,14 +534,18 @@ export default function AskDoubtClient() {
             senderName: pair.user?.senderName || "User",
             role: "user",
             isImg: pair.user?.isImg ?? false,
-            imageUrl: pair.user?.imageUrl ?? null, // 🔥 fixed
+            imageUrl: pair.user?.imageUrl ?? null,
+            replyTo: pair.user?.replyTo ?? null,
+            reactions: pair.user?.reactions ?? [],
           },
           {
             id: pair.ai?.id || null,
             text: pair.ai?.text || "[Missing AI Response]",
             role: "ai",
             isImg: pair.ai?.isImg ?? false,
-            imageUrl: pair.ai?.imageUrl ?? null, // 🔥 fixed
+            imageUrl: pair.ai?.imageUrl ?? null,
+            replyTo: pair.ai?.replyTo ?? null,
+            reactions: pair.ai?.reactions ?? [],
           },
         ]);
         setMessages(
@@ -448,9 +576,20 @@ export default function AskDoubtClient() {
     }
 
     // 1️⃣ Push user message to UI
-    const userMessage = { role: "user", text: input };
+    const currentReply = replyingTo;
+    const tempUserId = `temp-${Date.now()}-${Math.random()}`;
+    const userMessage = {
+      id: tempUserId,
+      role: "user",
+      senderName: userEmail,
+      text: input,
+      isImg: false,
+      replyTo: currentReply,
+      reactions: [],
+    };
     setMessages((prev) => [...prev, userMessage]);
-    socket.current.emit("send-message", {
+    setReplyingTo(null);
+    socket.current?.emit("send-message", {
       roomId: convoId,
       senderEmail: userEmail,
       text: input,
@@ -472,26 +611,40 @@ export default function AskDoubtClient() {
           role: "user",
           isImg: false,
           imageUrl: null,
+          replyTo: currentReply,
         }),
       });
 
-      const { insertedId: userMessageId } = await userRes.json();
+      const userData = await userRes.json();
+      if (!userRes.ok || !userData?.insertedId) {
+        throw new Error(userData?.error || "Failed to save message");
+      }
+      const userMessageId = userData.insertedId;
+      if (userMessageId) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempUserId ? { ...m, id: userMessageId } : m))
+        );
+      }
       // 3️⃣ Call AI API to get response
       const aiRes = await axios.post(
-        `${process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL}/chat`,
+        `${String(process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || "").replace(/\/+$/, "")}/chat`,
         {
           user_id: userEmail,
-          message: input,
+          message: formatPromptWithMode(
+            currentReply?.text
+              ? `Context (replying to): "${currentReply.text}"\n\n${input}`
+              : input
+          ),
         }
       );
 
-      // console.log("AI RESPONSE:", aiRes);
       const aiText = aiRes?.data?.response || "Unexpected response format.";
-      const aiMessage = { role: "bot", text: aiText };
+      const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
+      const aiMessage = { id: tempAiId, role: "bot", text: aiText, isImg: false };
 
       // 4️⃣ Show AI response in chat
       setMessages((prev) => [...prev, aiMessage]);
-      socket.current.emit("send-message", {
+      socket.current?.emit("send-message", {
         roomId: convoId,
         senderEmail: "AI",
         text: aiText,
@@ -512,7 +665,16 @@ export default function AskDoubtClient() {
         }),
       });
 
-      const { insertedId: aiResponseId } = await aiSave.json();
+      const aiSaveData = await aiSave.json();
+      if (!aiSave.ok || !aiSaveData?.insertedId) {
+        throw new Error(aiSaveData?.error || "Failed to save AI response");
+      }
+      const aiResponseId = aiSaveData.insertedId;
+      if (aiResponseId) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempAiId ? { ...m, id: aiResponseId } : m))
+        );
+      }
 
       // 6️⃣ Link both messages in conversation
       await fetch("/api/add-message-pair", {
@@ -552,18 +714,12 @@ export default function AskDoubtClient() {
 
       if (res.ok) {
         setUser_ai_chats((prevChats) => {
-          // Determine where to insert based on priority
-          if (data.priority === "high") {
-            // Insert after existing pinned chats
-            const pinned = prevChats.filter((chat) => chat.priority === "high");
-            const normal = prevChats.filter((chat) => chat.priority !== "high");
-            return [...pinned, data, ...normal];
-          } else {
-            // Insert at top of normal chats (after pinned)
-            const pinned = prevChats.filter((chat) => chat.priority === "high");
-            const normal = prevChats.filter((chat) => chat.priority !== "high");
-            return [...pinned, data, ...normal];
+          if (prevChats.some((c) => c.convoId === data.convoId)) {
+            return prevChats;
           }
+          const pinned = prevChats.filter((chat) => chat.priority === "high");
+          const normal = prevChats.filter((chat) => chat.priority !== "high");
+          return [...pinned, data, ...normal];
         });
         setSelectedConvoId(data.convoId);
         router.push(`/ask-doubt?convoId=${data.convoId}`);
@@ -626,15 +782,19 @@ export default function AskDoubtClient() {
 
   //base handling of edit message
   const handleEditMessage = (id) => {
-    const msg = messages.find((m) => m.id === id); // or m._id depending on your data shape
+    if (!id || String(id).startsWith("temp-")) {
+      toast.error("Please wait a moment for the message to finish saving.");
+      return;
+    }
+    const msg = messages.find((m) => m.id === id);
     if (!msg) return;
 
-    setEditingIndex(id); // Now storing the actual ID
+    setEditingIndex(id);
     setEditingText(msg.text);
   };
 
   // 1. Duplicated sendMessage logic, renamed to resendEditedMessage
-  const resendEditedMessage = async (text, editIndex) => {
+  const resendEditedMessage = async (text, tempUserId) => {
     if (!text.trim()) return;
 
     if (!userEmail) {
@@ -642,11 +802,10 @@ export default function AskDoubtClient() {
         ...prev,
         { role: "bot", text: "❗ Please login to use chat." },
       ]);
+      setLoading(false);
       return;
     }
-    // ----------------------------------------------------
-    // 0️⃣ Detect if this edit is an IMAGE request
-    // ----------------------------------------------------
+
     const isImgRequest =
       text.startsWith("/img") ||
       text.startsWith("img:") ||
@@ -654,30 +813,13 @@ export default function AskDoubtClient() {
       text.startsWith("/image");
 
     const cleanPrompt = isImgRequest
-      ? text.replace(/^\/?img:?/i, "").trim()
+      ? text.replace(/^\/?(?:image|img):?/i, "").trim()
       : text.trim();
 
-    // 1️⃣ Optimistically remove all messages below the edited one
-
-    const index = messages.findIndex((m) => m.id === editingIndex);
-    if (index === -1) return;
-
-    // 1️⃣ Remove all messages below edited one
-    setMessages((prev) => prev.slice(0, index + 1));
-
-    // 2️⃣ Replace the edited user message in position
-    const updatedUserMsg = {
-      id: editingIndex,
-      role: "user",
-      text: cleanPrompt,
-      isImg: false,
-    };
-    setMessages((prev) => [...prev.slice(0, index), updatedUserMsg]);
-    // 3️⃣ Broadcast
-    socket.current.emit("send-message", {
+    socket.current?.emit("send-message", {
       roomId: convoId,
       senderEmail: userEmail,
-      text,
+      text: cleanPrompt,
       isImg: false,
       imageUrl: null,
     });
@@ -687,17 +829,6 @@ export default function AskDoubtClient() {
     setError("");
 
     try {
-      // 🔹 Delete old messages from backend (those below current index)
-      // await fetch("/api/delete-below", {
-      //   method: "POST",
-      //   headers: { "Content-Type": "application/json" },
-      //   body: JSON.stringify({
-      //     convoId,
-      //     index: editIndex,
-      //   }),
-      // });
-
-      // 🔹 Save updated user message
       const userRes = await fetch("/api/Save-Message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -710,13 +841,18 @@ export default function AskDoubtClient() {
         }),
       });
 
-      const { insertedId: userMessageId } = await userRes.json();
+      const userData = await userRes.json();
+      if (!userRes.ok || !userData?.insertedId) {
+        throw new Error(userData?.error || "Failed to save message");
+      }
+      const userMessageId = userData.insertedId;
+      if (userMessageId) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempUserId ? { ...m, id: userMessageId } : m))
+        );
+      }
 
-      // ----------------------------------------------------
-      // 🚀 4️⃣ If IMAGE request → run the EXACT same flow as generateImage()
-      // ----------------------------------------------------
       if (isImgRequest) {
-        // Call your existing API
         const imgRes = await fetch("/api/generate-image", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -729,7 +865,6 @@ export default function AskDoubtClient() {
         }
         const base64Image = imgData.image;
 
-        // Save AI in DB (Cloudinary upload included)
         const aiSave = await fetch("/api/Save-Message", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -742,9 +877,14 @@ export default function AskDoubtClient() {
           }),
         });
 
-        const { insertedId: aiResponseId, imageUrl } = await aiSave.json();
+        const aiSaveData = await aiSave.json();
+      if (!aiSave.ok || !aiSaveData?.insertedId) {
+        throw new Error(aiSaveData?.error || "Failed to save AI image");
+      }
+      const { insertedId: aiResponseId, imageUrl } = aiSaveData;
 
         const aiMessage = {
+          id: aiResponseId || `temp-ai-${Date.now()}`,
           role: "bot",
           text: cleanPrompt,
           imageUrl,
@@ -753,7 +893,7 @@ export default function AskDoubtClient() {
 
         setMessages((prev) => [...prev, aiMessage]);
 
-        socket.current.emit("send-message", {
+        socket.current?.emit("send-message", {
           roomId: convoId,
           senderEmail: "AI",
           text: cleanPrompt,
@@ -761,7 +901,6 @@ export default function AskDoubtClient() {
           isImg: true,
         });
 
-        // pair messages
         await fetch("/api/add-message-pair", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -772,26 +911,30 @@ export default function AskDoubtClient() {
           }),
         });
 
+        await fetch("/api/update-last-modified", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ convoId }),
+        });
+
         setLoading(false);
-        return; // STOP → do not run text chat logic
+        return;
       }
 
-      // 🔹 Fetch new AI response
       const aiRes = await axios.post(
-        `${process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL}/chat`,
+        `${String(process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || "").replace(/\/+$/, "")}/chat`,
         {
           user_id: userEmail,
-          message: text,
+          message: formatPromptWithMode(cleanPrompt),
         }
       );
 
       const aiText = aiRes?.data?.response || "Unexpected response format.";
-      const aiMessage = { role: "bot", text: aiText };
+      const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
+      const aiMessage = { id: tempAiId, role: "bot", text: aiText, isImg: false };
 
-      // 3️⃣ Add AI message to UI immediately
       setMessages((prev) => [...prev, aiMessage]);
-      // 🔥 Broadcast AI message to all clients
-      socket.current.emit("send-message", {
+      socket.current?.emit("send-message", {
         roomId: convoId,
         senderEmail: "AI",
         text: aiText,
@@ -799,7 +942,6 @@ export default function AskDoubtClient() {
 
       setLoading(false);
 
-      // 🔹 Save AI response to DB
       const aiSave = await fetch("/api/Save-Message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -810,9 +952,17 @@ export default function AskDoubtClient() {
         }),
       });
 
-      const { insertedId: aiResponseId } = await aiSave.json();
+      const aiSaveData = await aiSave.json();
+      if (!aiSave.ok || !aiSaveData?.insertedId) {
+        throw new Error(aiSaveData?.error || "Failed to save AI response");
+      }
+      const aiResponseId = aiSaveData.insertedId;
+      if (aiResponseId) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempAiId ? { ...m, id: aiResponseId } : m))
+        );
+      }
 
-      // 🔹 Link message pair in backend
       await fetch("/api/add-message-pair", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -822,11 +972,14 @@ export default function AskDoubtClient() {
           aiResponseId,
         }),
       });
-    } catch (err) {
-      // console.error("Error resending message:", err);
-      setError("Something went wrong. Try again.");
 
-      // 4️⃣ Show error response in UI
+      await fetch("/api/update-last-modified", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId }),
+      });
+    } catch (err) {
+      setError("Something went wrong. Try again.");
       setMessages((prev) => [
         ...prev,
         { role: "bot", text: "⚠️ Server error. Please try again later." },
@@ -838,7 +991,38 @@ export default function AskDoubtClient() {
 
   // 2. confirmEditMessage
   const confirmEditMessage = async () => {
-    if (!editingText.trim()) return;
+    const trimmedText = editingText.trim();
+    const targetId = editingIndex;
+    if (!trimmedText || !targetId) return;
+
+    const index = messages.findIndex((m) => m.id === targetId);
+    if (index === -1) return;
+
+    const previousMessages = messages;
+    const isImgReq =
+      trimmedText.startsWith("/img") ||
+      trimmedText.startsWith("img:") ||
+      trimmedText.startsWith("image:") ||
+      trimmedText.startsWith("/image");
+    const displayPrompt = isImgReq
+      ? trimmedText.replace(/^\/?(?:image|img):?/i, "").trim()
+      : trimmedText;
+
+    const tempUserId = `temp-${Date.now()}-${Math.random()}`;
+    const updatedUserMsg = {
+      id: tempUserId,
+      role: "user",
+      senderName: userEmail,
+      text: displayPrompt,
+      isImg: false,
+    };
+
+    // Immediately remove previous AI response and downstream messages while regenerating
+    setMessages((prev) => [...prev.slice(0, index), updatedUserMsg]);
+    setEditingIndex(null);
+    setEditingText("");
+    setLoading(true);
+    setError("");
 
     try {
       const res = await fetch("/api/edit-ai-message", {
@@ -847,36 +1031,40 @@ export default function AskDoubtClient() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          messageId: editingIndex,
+          messageId: targetId,
           convoId,
         }),
       });
 
       const result = await res.json();
 
-      if (result.success) {
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === editingIndex ? { ...msg, text: editingText } : msg
-          )
-        );
-        setEditingIndex(null);
-        // Send it as a new message flow
-        await resendEditedMessage(editingText);
+      if (res.ok && result.success) {
+        socket.current?.emit("edit-message", {
+          roomId: convoId,
+          messageId: targetId,
+          newText: displayPrompt,
+        });
+        await resendEditedMessage(trimmedText, tempUserId);
       } else {
-        toast.error("Edit failed: " + result.message);
+        setMessages(previousMessages);
+        setLoading(false);
+        toast.error("Edit failed: " + (result.message || "Unknown error"));
       }
     } catch (err) {
-      // console.error("Error editing message:", err);
+      setMessages(previousMessages);
+      setLoading(false);
       toast.error("Something went wrong.");
     }
-
-    setEditingIndex(null);
-    setEditingText("");
   };
 
   // handling the deletion of a message
   const handleDeleteMessage = async (id) => {
+    if (!id || String(id).startsWith("temp-")) {
+      toast.error("Please wait a moment for the message to finish saving.");
+      return;
+    }
+
+    const previousMessages = messages;
     setMessages((prev) => {
       const idx = prev.findIndex((msg) => msg.id === id);
       if (idx === -1) return prev;
@@ -888,7 +1076,7 @@ export default function AskDoubtClient() {
     });
 
     try {
-      await fetch("/api/delete-ai-message", {
+      const res = await fetch("/api/delete-ai-message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -896,9 +1084,12 @@ export default function AskDoubtClient() {
           convoId,
         }),
       });
-      // console.log("Deleted completely");
+      if (!res.ok) {
+        throw new Error("Delete failed");
+      }
     } catch (err) {
-      // console.error("Delete failed:", err);
+      setMessages(previousMessages);
+      toast.error("Failed to delete message.");
     }
   };
 
@@ -910,16 +1101,26 @@ export default function AskDoubtClient() {
       return;
     }
 
-    await fetch("/api/edit-ai-chat-name", {
+    const res = await fetch("/api/edit-ai-chat-name", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chatId: chat._id, newName: trimmed }),
     });
 
-    // Update state instantly (no reload)
+    if (!res.ok) {
+      toast.error("Failed to rename chat.");
+      return;
+    }
+
     setUser_ai_chats((prev) =>
       prev.map((c) => (c._id === chat._id ? { ...c, name: trimmed } : c))
     );
+    socket.current?.emit("chat-renamed", {
+      roomId: chat.convoId,
+      chatId: chat._id,
+      convoId: chat.convoId,
+      newName: trimmed,
+    });
     setEditingChatId(null);
   };
   // handling the deletion of an AI chat
@@ -972,13 +1173,137 @@ export default function AskDoubtClient() {
 
   // handling the pinning and unpining of an AI chat
   const handleTogglePinAiChat = async (chat, pin) => {
-    await fetch("/api/pin-ai-chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chatId: chat._id, pin }), // send pin true or false
-    });
+    try {
+      const res = await fetch("/api/pin-ai-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId: chat._id, pin }),
+      });
+      if (!res.ok) {
+        toast.error("Failed to update pin status.");
+        return;
+      }
+      await fetchUserChats();
+    } catch {
+      toast.error("Failed to update pin status.");
+    }
+  };
 
-    window.location.reload();
+  const handleReactMessage = async (msg, emoji) => {
+    if (!msg?.id || String(msg.id).startsWith("temp-") || convoId === "Temporary Chat") {
+      return;
+    }
+    setReactPickerId(null);
+    try {
+      const res = await fetch("/api/messages/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target: "ai",
+          messageId: msg.id,
+          contextId: convoId,
+          emoji,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msg.id ? { ...m, reactions: data.reactions } : m
+          )
+        );
+        socket.current?.emit("message-reacted", {
+          roomId: convoId,
+          messageId: msg.id,
+          reactions: data.reactions,
+        });
+      }
+    } catch {
+      toast.error("Failed to update reaction.");
+    }
+  };
+
+  const handleTogglePublicShare = async () => {
+    if (!convoId || convoId === "Temporary Chat") return;
+    setIsTogglingPublic(true);
+    try {
+      const res = await fetch("/api/toggle-public-share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Could not update public link.");
+        return;
+      }
+      setUser_ai_chats((prev) =>
+        prev.map((c) =>
+          c.convoId === convoId ? { ...c, isPublic: data.isPublic } : c
+        )
+      );
+      toast.success(
+        data.isPublic ? "Public read-only link enabled!" : "Public link disabled."
+      );
+    } catch {
+      toast.error("Could not update public link.");
+    } finally {
+      setIsTogglingPublic(false);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    const currentChat = user_ai_chats.find((c) => c.convoId === convoId);
+    const title = currentChat?.name || "ChatterlyAI Conversation";
+    const body = messages
+      .filter((m) => m.role !== "system")
+      .map((m) => {
+        const speaker = m.role === "user" ? m.senderName || "You" : "ChatterlyAI";
+        const content = m.isImg && m.imageUrl ? `![Generated Image](${m.imageUrl})\n\nPrompt: ${m.text}` : m.text;
+        return `### ${speaker}\n\n${content}`;
+      })
+      .join("\n\n---\n\n");
+
+    const md = `# ${title}\n\n${body}\n`;
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${title.replace(/[^a-z0-9-_]+/gi, "_").toLowerCase()}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Exported conversation as Markdown!");
+  };
+
+  const handleExportPrintPdf = () => {
+    const currentChat = user_ai_chats.find((c) => c.convoId === convoId);
+    const title = currentChat?.name || "ChatterlyAI Conversation";
+    const win = window.open("", "_blank");
+    if (!win) {
+      toast.error("Please allow popups to print or save as PDF.");
+      return;
+    }
+    const escapeHtml = (s = "") =>
+      String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    const htmlRows = messages
+      .filter((m) => m.role !== "system")
+      .map((m) => {
+        const speaker = m.role === "user" ? m.senderName || "You" : "ChatterlyAI";
+        const bodyHtml = m.isImg && m.imageUrl
+          ? `<img src="${escapeHtml(m.imageUrl)}" style="max-width:320px;border-radius:8px;" /><p>${escapeHtml(m.text)}</p>`
+          : `<pre style="white-space:pre-wrap;font-family:inherit;margin:0;">${escapeHtml(m.text)}</pre>`;
+        return `<div style="margin-bottom:16px;padding:12px;border:1px solid #d6cfbf;border-radius:8px;"><strong>${escapeHtml(speaker)}</strong><div style="margin-top:6px;">${bodyHtml}</div></div>`;
+      })
+      .join("");
+    win.document.write(
+      `<html><head><title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#1c1f1a;"><h1>${escapeHtml(title)}</h1>${htmlRows}</body></html>`
+    );
+    win.document.close();
+    win.focus();
+    win.print();
   };
 
   useEffect(() => {
@@ -1020,6 +1345,12 @@ export default function AskDoubtClient() {
     };
 
     recognition.onerror = (e) => {
+      const errType = e?.error || "";
+      if (errType === "no-speech" || errType === "aborted") {
+        setListening(false);
+        setLiveTranscript("");
+        return;
+      }
       console.error("Speech Recognition Error:", e);
       setListening(false);
       setLiveTranscript("");
@@ -1104,8 +1435,14 @@ export default function AskDoubtClient() {
   };
 
   useLayoutEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    const prev = prevScrollMetaRef.current;
+    const convoChanged = prev.convoId !== convoId;
+    const newMessageAdded = messages.length > prev.count;
+    prevScrollMetaRef.current = { convoId, count: messages.length };
+    if (convoChanged || newMessageAdded) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, convoId]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -1291,8 +1628,8 @@ return (
             <div className="thin-scroll flex-1 overflow-y-auto px-3 py-1">
               <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-2 mb-2">History</p>
               {user_ai_chats.length > 0 ? (
-                user_ai_chats.map((chat) => (
-                  <div key={chat._id} className="relative group mb-0.5">
+                user_ai_chats.map((chat, idx) => (
+                  <div key={chat._id || chat.convoId || idx} className="relative group mb-0.5">
                     <AnimatePresence>
                       {editingChatId === chat._id ? (
                         <div ref={reNameRef} className="px-2 py-1">
@@ -1436,14 +1773,41 @@ return (
 
               <div className="flex items-center gap-2">
                 {convoId != "Temporary Chat" && (
-                  <button
-                    onClick={() => setShowShare(true)}
-                    className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-3 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
-                  >
-                    <Share size={14} />
-                    <span className="hidden sm:inline text-sm">Share</span>
-                  </button>
+                  <>
+                    <button
+                      onClick={handleExportMarkdown}
+                      title="Export as Markdown"
+                      className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-2.5 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
+                    >
+                      <Download size={14} />
+                      <span className="hidden md:inline text-xs">.md</span>
+                    </button>
+                    <button
+                      onClick={handleExportPrintPdf}
+                      title="Print / Save as PDF"
+                      className="hidden sm:flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-2.5 py-1.5 text-xs text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
+                    >
+                      PDF
+                    </button>
+                    <button
+                      onClick={() => setShowShare(true)}
+                      className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-3 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
+                    >
+                      <Share size={14} />
+                      <span className="hidden sm:inline text-sm">Share</span>
+                    </button>
+                  </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent("open-global-search"))}
+                  className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#7A7568] hover:text-[#1C1F1A] hover:border-[#7A8F6F] transition cursor-pointer"
+                  title="Search messages (Ctrl+K)"
+                >
+                  <Search size={13} />
+                  <kbd className="text-[10px] px-1 rounded bg-[#F3EDE1] border border-[#E8E2D6]">Ctrl+K</kbd>
+                </button>
+                <NotificationBell />
                 <Link href="/profile">
                   <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
                     {user?.image ? (
@@ -1458,71 +1822,20 @@ return (
               </div>
             </header>
 
-            {/* ─── SHARE MODAL ─── */}
-            {showShare && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px]">
-                <div className="bg-[#FDFAF5] border border-[#D6CFBF] rounded-xl shadow-xl p-6 w-[90%] max-w-md relative">
-                  <h2 className="serif text-[1.15rem] text-[#1C1F1A] mb-5">Share this Chat</h2>
-                  <button
-                    onClick={() => setShowShare(false)}
-                    className="absolute top-5 right-4 w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] bg-transparent border-none cursor-pointer text-[#7A7568]"
-                  >
-                    <X size={15} />
-                  </button>
-
-                  <label className="block text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1.5">Add people</label>
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => { setSearchQuery(e.target.value); setSelectedUser({ email: e.target.value }); }}
-                    placeholder="Enter email"
-                    className="modal-input mb-4"
-                  />
-
-                  <label className="block text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1.5">Message</label>
-                  <textarea
-                    value={shareMessage}
-                    onChange={(e) => setShareMessage(e.target.value)}
-                    placeholder="Add a message…"
-                    className="modal-input mb-4"
-                    rows={3}
-                    style={{ resize: "vertical" }}
-                  />
-
-                  <div className="flex items-center gap-2 text-xs text-[#A09B92] mb-5 bg-[#F3EDE1] border border-[#D6CFBF] rounded-lg px-3 py-2">
-                    <Lock size={12} />
-                    Restricted — only people with access can open via link
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      onClick={() => handleSendShare("gmail")}
-                      className="flex items-center gap-1.5 text-sm bg-[#3A4A3A] text-[#FDFAF5] px-3 py-2 rounded-lg hover:bg-[#1C1F1A] transition cursor-pointer border-none"
-                    >
-                      <img src="/gmail.png" alt="Gmail" className="w-4 h-4" /> Gmail
-                    </button>
-                    <button
-                      onClick={() => handleSendShare("whatsapp")}
-                      className="flex items-center gap-1.5 text-sm bg-[#2A6B3A] text-white px-3 py-2 rounded-lg hover:bg-[#1E5229] transition cursor-pointer border-none"
-                    >
-                      <FaWhatsapp size={14} /> WhatsApp
-                    </button>
-                    <button
-                      onClick={() => handleSendShare("ChatterlyAI")}
-                      className="flex items-center gap-1.5 text-sm bg-[#FDFAF5] border border-[#D6CFBF] text-[#1C1F1A] px-3 py-2 rounded-lg hover:bg-[#EDE7DA] transition cursor-pointer"
-                    >
-                      <img src="/chatterly_logo.png" alt="ChatterlyAI" className="w-4 h-4 rounded" /> Send
-                    </button>
-                    <button
-                      onClick={() => setShowShare(false)}
-                      className="flex items-center gap-1.5 text-sm bg-transparent border border-[#D6CFBF] text-[#7A7568] px-3 py-2 rounded-lg hover:bg-[#EDE7DA] transition cursor-pointer ml-auto"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+            <ShareChatModal
+              open={showShare}
+              onClose={() => setShowShare(false)}
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              setSelectedUser={setSelectedUser}
+              shareMessage={shareMessage}
+              setShareMessage={setShareMessage}
+              convoId={convoId}
+              userAiChats={user_ai_chats}
+              isTogglingPublic={isTogglingPublic}
+              handleTogglePublicShare={handleTogglePublicShare}
+              handleSendShare={handleSendShare}
+            />
 
             {/* ─── SHARED CONFIRMATION ─── */}
             {shared && (
@@ -1545,7 +1858,30 @@ return (
               <div className="h-full flex flex-col">
 
                 {/* Messages */}
-                <div className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-36">
+                <div className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-44">
+                  {messages.length <= 1 && messages[0]?.role === "system" && (
+                    <div className="max-w-2xl mx-auto pt-4 pb-2">
+                      <p className="text-xs uppercase tracking-[0.08em] text-[#A09B92] mb-3 flex items-center gap-1.5">
+                        <Sparkles size={12} /> Try a starter prompt
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {STARTER_PROMPTS.map((tpl) => (
+                          <button
+                            key={tpl.title}
+                            type="button"
+                            onClick={() => {
+                              setInput(tpl.text);
+                              inputRef.current?.focus();
+                            }}
+                            className="text-left p-3 rounded-xl bg-[#FDFAF5] border border-[#D6CFBF] hover:border-[#5C6B5C] hover:bg-[#EDE7DA]/60 transition cursor-pointer"
+                          >
+                            <p className="text-xs font-medium text-[#1C1F1A] mb-0.5">{tpl.title}</p>
+                            <p className="text-[11px] text-[#7A7568] line-clamp-2">{tpl.text}</p>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {messages.map((msg, index) => (
                     <div
                       key={msg.id || index}
@@ -1563,6 +1899,17 @@ return (
                         }`}>
                           {msg.role === "user" ? msg.senderName : "ChatterlyAI"}
                         </div>
+
+                        {msg.replyTo?.text && (
+                          <div className={`mb-2 px-2.5 py-1.5 rounded-lg border-l-2 text-xs overflow-hidden max-w-full ${
+                            msg.role === "user"
+                              ? "bg-[#FDFAF5]/10 border-[#FDFAF5]/40 text-[#FDFAF5]/85"
+                              : "bg-[#F3EDE1] border-[#5C6B5C] text-[#4A4540]"
+                          }`}>
+                            <p className="font-medium text-[10px] opacity-75 truncate">{msg.replyTo.senderName}</p>
+                            <p className="truncate">{msg.replyTo.text}</p>
+                          </div>
+                        )}
 
                         <div className="markdown-content text-sm overflow-x-hidden">
                           <div className="min-w-full">
@@ -1672,6 +2019,7 @@ return (
                             <div className={`flex gap-3 items-center mt-2 flex-wrap ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
                               {msg.role === "user" && (
                                 <>
+                                  <button onClick={() => setReplyingTo({ messageId: msg.id, senderName: msg.senderName || "You", text: msg.text })} className="msg-action"><Reply size={11} /> Reply</button>
                                   <button onClick={() => handleCopy(msg.text)} className="msg-action"><FaCopy size={11} /> Copy</button>
                                   <button onClick={() => handleEditMessage(msg.id)} className="msg-action"><RiEditLine size={12} /> Edit</button>
                                   <button onClick={() => setConfirmDelete({ show: true, id: msg.id })} className="msg-action danger"><MdDelete size={13} /> Delete</button>
@@ -1679,6 +2027,7 @@ return (
                               )}
                               {msg.role !== "user" && !msg.isImg && (
                                 <>
+                                  <button onClick={() => setReplyingTo({ messageId: msg.id, senderName: "ChatterlyAI", text: msg.text })} className="msg-action"><Reply size={11} /> Reply</button>
                                   <button onClick={() => handleCopy(msg.text)} className="msg-action"><FaCopy size={11} /> Copy</button>
                                   <button onClick={() => sendToWhatsApp(msg.text)} className="msg-action" style={{ color: "#2A6B3A" }}><FaWhatsapp size={12} /> WhatsApp</button>
                                   <button onClick={() => sendToGmail(msg.text)} className="msg-action">
@@ -1689,6 +2038,46 @@ return (
                                     {isPaused ? " Resume" : isSpeaking ? " Pause" : " Play"}
                                   </button>
                                 </>
+                              )}
+                              {msg.id && !String(msg.id).startsWith("temp-") && msg.role !== "system" && (
+                                <div className="relative inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setReactPickerId((prev) => (prev === msg.id ? null : msg.id))}
+                                    className="msg-action"
+                                  >
+                                    + React
+                                  </button>
+                                  {reactPickerId === msg.id && (
+                                    <div className="flex items-center gap-1 bg-[#FDFAF5] border border-[#D6CFBF] rounded-full px-2 py-0.5 shadow-md">
+                                      {REACTION_EMOJIS.map((em) => (
+                                        <button
+                                          key={em}
+                                          type="button"
+                                          onClick={() => handleReactMessage(msg, em)}
+                                          className="text-xs bg-transparent border-none cursor-pointer hover:scale-125 transition-transform"
+                                        >
+                                          {em}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {Array.isArray(msg.reactions) &&
+                                    msg.reactions.map((r) => (
+                                      <button
+                                        key={r.emoji}
+                                        type="button"
+                                        onClick={() => handleReactMessage(msg, r.emoji)}
+                                        className={`text-[11px] px-1.5 py-0.5 rounded-full border cursor-pointer ${
+                                          r.users?.includes(userEmail)
+                                            ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                                            : "bg-[#F3EDE1] text-[#1C1F1A] border-[#D6CFBF]"
+                                        }`}
+                                      >
+                                        {r.emoji} {r.users?.length || 0}
+                                      </button>
+                                    ))}
+                                </div>
                               )}
                             </div>
                           )}
@@ -1711,8 +2100,40 @@ return (
                 </div>
 
                 {/* ─── INPUT BAR ─── */}
-                <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-3 z-40">
-                  <div className="flex items-end gap-2 max-w-4xl mx-auto">
+                <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-40">
+                  <div className="max-w-4xl mx-auto">
+                    <div className="flex items-center gap-1.5 mb-2 overflow-x-auto">
+                      {AI_MODES.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setAiMode(m.id)}
+                          className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap ${
+                            aiMode === m.id
+                              ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                              : "bg-[#FDFAF5] text-[#7A7568] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                    {replyingTo && (
+                      <div className="mb-2 px-3 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
+                        <div className="flex-1 min-w-0 overflow-hidden">
+                          <p className="font-medium text-[#3A4A3A] truncate">Replying to {replyingTo.senderName}</p>
+                          <p className="text-[#7A7568] truncate">{replyingTo.text}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setReplyingTo(null)}
+                          className="flex-shrink-0 text-[#A09B92] hover:text-[#1C1F1A] bg-transparent border-none cursor-pointer"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-end gap-2">
                     <textarea
                       ref={inputRef}
                       value={input}
@@ -1768,6 +2189,7 @@ return (
                       <Send size={16} />
                     </button>
                   </div>
+                  </div>
                   <p className="text-[0.68rem] text-[#C4BDB0] text-center mt-1.5">
                     ChatterlyAI can make mistakes. Check important info.
                   </p>
@@ -1800,6 +2222,7 @@ return (
             </main>
           </div>
         </div>
+        <GlobalSearchModal />
       </>
     </Suspense>
   );
