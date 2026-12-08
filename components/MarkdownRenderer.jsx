@@ -3,6 +3,9 @@
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { Check, Copy, Eye, Code2 } from "lucide-react";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -88,7 +91,8 @@ function CodeBlock({ className, children, inline, isMe }) {
 export default function MarkdownRenderer({ content, isMe = false }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeKatex]}
       components={{
         pre: ({ children }) => <>{children}</>,
         code: ({ inline, className, children }) => (

@@ -23,7 +23,7 @@ export async function POST(req) {
       );
     }
 
-    if (!["rename_group", "leave", "remove_member"].includes(action)) {
+    if (!["rename_group", "leave", "remove_member", "toggle_admin"].includes(action)) {
       return NextResponse.json(
         { success: false, message: "Invalid action" },
         { status: 400 }
@@ -113,7 +113,50 @@ export async function POST(req) {
       return NextResponse.json({ success: true, left: true });
     }
 
+    const admins = Array.isArray(chatbox.admins) ? chatbox.admins : [];
+    const callerIsAdmin =
+      admins.length === 0 ||
+      admins.some((a) => String(a).toLowerCase() === authUser.email.toLowerCase());
+
+    if (action === "toggle_admin") {
+      if (!callerIsAdmin) {
+        return NextResponse.json(
+          { success: false, message: "Only group admins can manage admin roles." },
+          { status: 403 }
+        );
+      }
+      const targetEmail = normalizeEmail(memberEmail);
+      const targetActual = participants.find(
+        (p) => String(p).toLowerCase() === targetEmail
+      );
+      if (!targetActual) {
+        return NextResponse.json(
+          { success: false, message: "Member is not in this chat" },
+          { status: 404 }
+        );
+      }
+      const alreadyAdmin = admins.some(
+        (a) => String(a).toLowerCase() === targetEmail
+      );
+      const nextAdmins = alreadyAdmin
+        ? admins.filter((a) => String(a).toLowerCase() !== targetEmail)
+        : [...admins, targetActual];
+
+      await db
+        .collection("chatboxes")
+        .updateOne({ _id: chatboxObjId }, { $set: { admins: nextAdmins } });
+
+      return NextResponse.json({ success: true, admins: nextAdmins });
+    }
+
     // remove_member
+    if (!callerIsAdmin) {
+      return NextResponse.json(
+        { success: false, message: "Only group admins can remove members." },
+        { status: 403 }
+      );
+    }
+
     const targetEmail = normalizeEmail(memberEmail);
     if (!targetEmail) {
       return NextResponse.json(

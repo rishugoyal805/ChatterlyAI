@@ -30,6 +30,11 @@ import {
   GraduationCap,
   ChevronDown,
   Square,
+  GitBranch,
+  RefreshCw,
+  Archive,
+  ArchiveRestore,
+  Plus,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
@@ -59,9 +64,14 @@ import {
 import { getSession } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import React from "react";
-import { io } from "socket.io-client";
+import { createAuthenticatedSocket } from "@/lib/socket-client";
+import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
+import {
+  buildConversationHistory,
+  buildUserContextPayload,
+} from "@/lib/ai-context";
 
 export default function AskDoubtClient() {
   const searchParams = useSearchParams();
@@ -100,7 +110,13 @@ export default function AskDoubtClient() {
   const [showStudyTools, setShowStudyTools] = useState(false);
   const [forwardTarget, setForwardTarget] = useState(null);
   const [bookmarkedIds, setBookmarkedIds] = useState(new Set());
+  const [recentNotes, setRecentNotes] = useState([]);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [customModes, setCustomModes] = useState([]);
+  const [showNewModeModal, setShowNewModeModal] = useState(false);
+  const [newModeLabel, setNewModeLabel] = useState("");
+  const [newModePrefix, setNewModePrefix] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const aiAbortRef = useRef(null);
 
   const AI_MODES = [
@@ -119,16 +135,23 @@ export default function AskDoubtClient() {
 
   const REACTION_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉"];
 
+  const allAiModes = [...AI_MODES, ...customModes];
+
   const formatPromptWithMode = (rawText) => {
-    const mode = AI_MODES.find((m) => m.id === aiMode);
+    const mode = allAiModes.find((m) => m.id === aiMode);
     return mode?.prefix ? `${mode.prefix}${rawText}` : rawText;
   };
   //text message by speaking user
-  const [listening, setListening] = useState(false);
-  const recognitionRef = useRef(null);
-  const [liveTranscript, setLiveTranscript] = useState("");
-  // const searchParams = useSearchParams();
-  // const convoId = searchParams.get("convoId");
+  const { listening, liveTranscript, toggleListening } = useVoiceInput(
+    (finalText) => setInput((prev) => prev + " " + finalText)
+  );
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [isWakingServer, setIsWakingServer] = useState(false);
+  const [failedSendInfo, setFailedSendInfo] = useState(null);
+  const messagesContainerRef = useRef(null);
+  const suppressAutoScrollRef = useRef(false);
   const messagesEndRef = useRef(null);
   const prevScrollMetaRef = useRef({ convoId: null, count: 0 });
   const inputRef = useRef(null);
@@ -172,13 +195,18 @@ export default function AskDoubtClient() {
 
   useEffect(() => {
     if (!userEmail) return;
-    socket.current = io(process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL); // URL of socket server
+    socket.current = createAuthenticatedSocket("ai");
 
-    socket.current.emit("join-user", userEmail);
+    const handleConnect = () => {
+      socket.current?.emit("join-user", userEmail);
+      if (convoId && convoId !== "Temporary Chat") {
+        socket.current?.emit("join-chat", convoId);
+      }
+    };
 
-    // ✅ join chat room if convoId exists
-    if (convoId && convoId !== "Temporary Chat") {
-      socket.current.emit("join-chat", convoId);
+    socket.current.on("connect", handleConnect);
+    if (socket.current.connected) {
+      handleConnect();
     }
 
     // When a chat is shared with you
@@ -227,19 +255,29 @@ export default function AskDoubtClient() {
 
     socket.current.on(
       "receive-message",
-      ({ chatboxId, senderEmail, text, isImg, imageUrl }) => {
+      ({ id, _id, messageId, senderEmail, text, isImg, imageUrl }) => {
         if (!text?.trim()) return;
+        const resolvedId = messageId || id || _id || null;
 
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: senderEmail === "AI" ? "bot" : "user",
-            senderName: senderEmail === "AI" ? "ChatterlyAI" : senderEmail,
-            text,
-            isImg: !!isImg,
-            imageUrl: isImg ? imageUrl : null,
-          },
-        ]);
+        setMessages((prev) => {
+          if (
+            resolvedId &&
+            prev.some((m) => m.id && String(m.id) === String(resolvedId))
+          ) {
+            return prev;
+          }
+          return [
+            ...prev,
+            {
+              ...(resolvedId ? { id: String(resolvedId) } : {}),
+              role: senderEmail === "AI" ? "bot" : "user",
+              senderName: senderEmail === "AI" ? "ChatterlyAI" : senderEmail,
+              text,
+              isImg: !!isImg,
+              imageUrl: isImg ? imageUrl : null,
+            },
+          ];
+        });
       }
     );
 
@@ -257,6 +295,7 @@ export default function AskDoubtClient() {
     });
 
     return () => {
+      socket.current.off("connect", handleConnect);
       socket.current.off("chat-shared-update");
       socket.current.off("chat-renamed");
       socket.current.off("message-edited");
@@ -377,37 +416,172 @@ export default function AskDoubtClient() {
                 .map((b) => String(b.messageId))
             )
           );
+          setRecentNotes(
+            data.bookmarks
+              .map((b) => (typeof b.text === "string" ? b.text.trim() : ""))
+              .filter(Boolean)
+              .slice(0, 3)
+          );
+        }
+      })
+      .catch(() => {});
+
+    fetch("/api/ai-modes")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.modes)) {
+          setCustomModes(data.modes);
         }
       })
       .catch(() => {});
   }, []);
 
+  const handleCreateCustomMode = async () => {
+    if (!newModeLabel.trim() || !newModePrefix.trim()) {
+      toast.error("Please enter both a mode name and instruction.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/ai-modes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: newModeLabel.trim(),
+          prefix: newModePrefix.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "Could not create custom mode.");
+        return;
+      }
+      setCustomModes((prev) => [...prev, data.mode]);
+      setAiMode(data.mode.id);
+      setNewModeLabel("");
+      setNewModePrefix("");
+      setShowNewModeModal(false);
+      toast.success(`Created mode "${data.mode.label}"`);
+    } catch {
+      toast.error("Failed to create custom mode.");
+    }
+  };
+
+  const handleDeleteCustomMode = async (modeId) => {
+    try {
+      const res = await fetch(`/api/ai-modes?id=${encodeURIComponent(modeId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setCustomModes((prev) => prev.filter((m) => m.id !== modeId));
+        if (aiMode === modeId) setAiMode("general");
+        toast.success("Custom mode deleted.");
+      }
+    } catch {
+      toast.error("Failed to delete custom mode.");
+    }
+  };
+
+  const handleForkConversation = async (messageId) => {
+    if (!convoId || convoId === "Temporary Chat") return;
+    try {
+      const res = await fetch("/api/fork-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId, upToMessageId: messageId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "Could not branch conversation.");
+        return;
+      }
+      setUser_ai_chats((prev) => [data.chat, ...prev]);
+      toast.success("Branched into a new chat!");
+      router.push(`/ask-doubt?convoId=${data.convoId}`);
+    } catch {
+      toast.error("Failed to branch conversation.");
+    }
+  };
+
+  const handleToggleArchiveChat = async (chat) => {
+    const nextArchived = !chat.archived;
+    try {
+      const res = await fetch("/api/chats/archive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target: "ai",
+          id: String(chat._id),
+          archive: nextArchived,
+        }),
+      });
+      if (res.ok) {
+        setUser_ai_chats((prev) =>
+          prev.map((c) =>
+            c._id === chat._id ? { ...c, archived: nextArchived } : c
+          )
+        );
+        setMenuOpenId(null);
+        toast.success(nextArchived ? "Chat archived." : "Chat unarchived.");
+      }
+    } catch {
+      toast.error("Could not update archive status.");
+    }
+  };
+
   const stopAiGeneration = () => {
     aiAbortRef.current?.abort();
     aiAbortRef.current = null;
+    setIsWakingServer(false);
     setLoading(false);
     toast.info("Stopped generating response.");
   };
 
-  const fetchAiResponseWithStreaming = async (promptText, tempAiId) => {
+  const fetchAiResponseWithStreaming = async (
+    promptText,
+    tempAiId,
+    historyMessages = messages
+  ) => {
     const controller = new AbortController();
     aiAbortRef.current = controller;
-    const baseUrl = String(
-      process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || ""
-    ).replace(/\/+$/, "");
 
-    const res = await fetch(`${baseUrl}/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        user_id: userEmail,
-        message: formatPromptWithMode(promptText),
-      }),
+    const activeChat = user_ai_chats.find((c) => c.convoId === convoId);
+    const activeMode = allAiModes.find((m) => m.id === aiMode);
+    const history = buildConversationHistory(historyMessages, {
+      currentPrompt: promptText,
+    });
+    const user_context = buildUserContextPayload({
+      name: user?.name || userEmail,
+      preferredMode: activeMode?.label || "General",
+      chatTitle:
+        activeChat?.name ||
+        (convoId === "Temporary Chat" ? "Temporary Chat" : ""),
+      tags: Array.isArray(activeChat?.tags) ? activeChat.tags : [],
+      recentNotes,
     });
 
+    const wakeTimer = setTimeout(() => setIsWakingServer(true), 3000);
+    let res;
+    try {
+      res = await fetch("/api/ask-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          convoId: convoId || "Temporary Chat",
+          promptText,
+          message: formatPromptWithMode(promptText),
+          history,
+          user_context,
+        }),
+      });
+    } finally {
+      clearTimeout(wakeTimer);
+      setIsWakingServer(false);
+    }
+
     if (!res.ok) {
-      throw new Error(`AI backend returned ${res.status}`);
+      const errBody = await res.json().catch(() => null);
+      throw new Error(errBody?.error || `AI backend returned ${res.status}`);
     }
 
     const contentType = res.headers.get("content-type") || "";
@@ -415,6 +589,7 @@ export default function AskDoubtClient() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let accumulated = "";
+      let sseBuffer = "";
       setMessages((prev) => [
         ...prev,
         { id: tempAiId, role: "bot", text: "", isImg: false },
@@ -422,12 +597,33 @@ export default function AskDoubtClient() {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        for (const line of chunk.split(/\r?\n/)) {
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split(/\r?\n/);
+        sseBuffer = lines.pop() ?? "";
+        for (const line of lines) {
           if (line.startsWith("data:")) {
             const payload = line.slice(5).trim();
             if (payload && payload !== "[DONE]") {
-              accumulated += payload;
+              let piece = payload;
+              try {
+                const parsed = JSON.parse(payload);
+                if (typeof parsed === "string") {
+                  piece = parsed;
+                } else if (parsed && typeof parsed === "object") {
+                  piece =
+                    parsed.token ??
+                    parsed.chunk ??
+                    parsed.delta ??
+                    parsed.text ??
+                    parsed.response ??
+                    "";
+                }
+              } catch {
+                // Plain text SSE chunk
+              }
+              if (piece) {
+                accumulated += piece;
+              }
             }
           }
         }
@@ -501,6 +697,14 @@ export default function AskDoubtClient() {
           else next.delete(msgIdStr);
           return next;
         });
+        if (msg.text) {
+          const noteText = msg.text.trim();
+          setRecentNotes((prev) =>
+            data.bookmarked
+              ? [noteText, ...prev.filter((t) => t !== noteText)].slice(0, 3)
+              : prev.filter((t) => t !== noteText)
+          );
+        }
         toast.success(data.bookmarked ? "Saved to Notes!" : "Removed from Saved Notes.");
       }
     } catch {
@@ -670,16 +874,20 @@ export default function AskDoubtClient() {
   };
 
   useEffect(() => {
+    setHasOlderMessages(false);
+    setNextCursor(null);
+    setFailedSendInfo(null);
     if (!convoId || convoId === "Temporary Chat") return;
 
     const fetchConversation = async () => {
       try {
-        const res = await fetch(`/api/get-conversation?convoId=${convoId}`);
+        const res = await fetch(`/api/get-conversation?convoId=${convoId}&limit=30`);
 
         if (!res.ok) throw new Error("Failed to fetch");
 
         const data = await res.json();
-        // console.log(data);
+        setHasOlderMessages(Boolean(data?.hasMore));
+        setNextCursor(data?.nextCursor ?? null);
         // Flatten messages for UI, always use imageUrl
         const formatted = data.messages.flatMap((pair) => [
           {
@@ -718,6 +926,56 @@ export default function AskDoubtClient() {
     fetchConversation();
   }, [convoId]);
 
+  const loadOlderMessages = async () => {
+    if (!convoId || !hasOlderMessages || nextCursor === null || loadingOlder) {
+      return;
+    }
+    const container = messagesContainerRef.current;
+    const prevScrollHeight = container ? container.scrollHeight : 0;
+    setLoadingOlder(true);
+    try {
+      const res = await fetch(
+        `/api/get-conversation?convoId=${convoId}&limit=30&before=${nextCursor}`
+      );
+      if (!res.ok) throw new Error("Failed to fetch older messages");
+      const data = await res.json();
+      const olderFormatted = (data?.messages || []).flatMap((pair) => [
+        {
+          id: pair.user?.id || null,
+          text: pair.user?.text || "[Missing User Message]",
+          senderName: pair.user?.senderName || "User",
+          role: "user",
+          isImg: pair.user?.isImg ?? false,
+          imageUrl: pair.user?.imageUrl ?? null,
+          replyTo: pair.user?.replyTo ?? null,
+          reactions: pair.user?.reactions ?? [],
+        },
+        {
+          id: pair.ai?.id || null,
+          text: pair.ai?.text || "[Missing AI Response]",
+          role: "ai",
+          isImg: pair.ai?.isImg ?? false,
+          imageUrl: pair.ai?.imageUrl ?? null,
+          replyTo: pair.ai?.replyTo ?? null,
+          reactions: pair.ai?.reactions ?? [],
+        },
+      ]);
+      suppressAutoScrollRef.current = true;
+      setMessages((prev) => [...olderFormatted, ...prev]);
+      setHasOlderMessages(Boolean(data?.hasMore));
+      setNextCursor(data?.nextCursor ?? null);
+      requestAnimationFrame(() => {
+        if (container) {
+          container.scrollTop = container.scrollHeight - prevScrollHeight;
+        }
+      });
+    } catch {
+      toast.error("Could not load earlier messages.");
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   const sendMessage = async () => {
     if (!input.trim()) return;
 
@@ -729,7 +987,8 @@ export default function AskDoubtClient() {
       return;
     }
 
-    // 1️⃣ Push user message to UI
+    // 1️⃣ Capture pre-send history & push user message to UI
+    const historySnapshot = messages;
     const currentReply = replyingTo;
     const tempUserId = `temp-${Date.now()}-${Math.random()}`;
     const userMessage = {
@@ -753,6 +1012,13 @@ export default function AskDoubtClient() {
     setInput("");
     setLoading(true);
     setError("");
+    setFailedSendInfo(null);
+
+    let savedUserMsgId = null;
+    const promptWithReply = currentReply?.text
+      ? `Context (replying to): "${currentReply.text}"\n\n${input}`
+      : input;
+    const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
 
     try {
       // 2️⃣ Save user message in DB
@@ -774,27 +1040,19 @@ export default function AskDoubtClient() {
         throw new Error(userData?.error || "Failed to save message");
       }
       const userMessageId = userData.insertedId;
+      savedUserMsgId = userMessageId;
       if (userMessageId) {
         setMessages((prev) =>
           prev.map((m) => (m.id === tempUserId ? { ...m, id: userMessageId } : m))
         );
       }
       // 3️⃣ Call AI API with streaming + Abort support
-      const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
       const aiText = await fetchAiResponseWithStreaming(
-        currentReply?.text
-          ? `Context (replying to): "${currentReply.text}"\n\n${input}`
-          : input,
-        tempAiId
+        promptWithReply,
+        tempAiId,
+        historySnapshot
       );
 
-      socket.current?.emit("send-message", {
-        roomId: convoId,
-        senderEmail: "AI",
-        text: aiText,
-        isImg: false,
-        imageUrl: null,
-      });
       setLoading(false);
       // 5️⃣ Save AI response in DB
       const aiSave = await fetch("/api/Save-Message", {
@@ -819,6 +1077,15 @@ export default function AskDoubtClient() {
           prev.map((m) => (m.id === tempAiId ? { ...m, id: aiResponseId } : m))
         );
       }
+      socket.current?.emit("send-message", {
+        roomId: convoId,
+        id: aiResponseId,
+        messageId: aiResponseId,
+        senderEmail: "AI",
+        text: aiText,
+        isImg: false,
+        imageUrl: null,
+      });
 
       // 6️⃣ Link both messages in conversation
       await fetch("/api/add-message-pair", {
@@ -841,14 +1108,108 @@ export default function AskDoubtClient() {
       await fetchUserChats(); // Refresh chat list to reflect any changes in chat names
     } catch (err) {
       if (err?.name !== "AbortError") {
+        const errorBubbleId = `err-ai-${Date.now()}`;
         setError("Something went wrong. Try again.");
+        setFailedSendInfo({
+          promptText: promptWithReply,
+          tempAiId,
+          historySnapshot,
+          userMessageId: savedUserMsgId,
+          errorBubbleId,
+        });
         setMessages((prev) => [
-          ...prev,
-          { role: "bot", text: "⚠️ Server error. Please try again later." },
+          ...prev.filter((m) => m.id !== tempAiId),
+          {
+            id: errorBubbleId,
+            role: "bot",
+            text: "⚠️ Server error. Please try again later.",
+          },
         ]);
       }
     } finally {
       aiAbortRef.current = null;
+      setIsWakingServer(false);
+      setLoading(false);
+    }
+  };
+
+  const handleRetryFailedAi = async () => {
+    if (!failedSendInfo || !failedSendInfo.userMessageId) return;
+    const { promptText, tempAiId, historySnapshot, userMessageId, errorBubbleId } =
+      failedSendInfo;
+    setFailedSendInfo(null);
+    setError("");
+    setMessages((prev) => prev.filter((m) => m.id !== errorBubbleId));
+    setLoading(true);
+    try {
+      const aiText = await fetchAiResponseWithStreaming(
+        promptText,
+        tempAiId,
+        historySnapshot
+      );
+      setLoading(false);
+      const aiSave = await fetch("/api/Save-Message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          senderName: "AI",
+          text: aiText,
+          role: "ai",
+          isImg: false,
+          imageUrl: null,
+        }),
+      });
+      const aiSaveData = await aiSave.json();
+      if (!aiSave.ok || !aiSaveData?.insertedId) {
+        throw new Error(aiSaveData?.error || "Failed to save AI response");
+      }
+      const aiResponseId = aiSaveData.insertedId;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === tempAiId ? { ...m, id: aiResponseId } : m))
+      );
+      socket.current?.emit("send-message", {
+        roomId: convoId,
+        id: aiResponseId,
+        messageId: aiResponseId,
+        senderEmail: "AI",
+        text: aiText,
+        isImg: false,
+        imageUrl: null,
+      });
+      await fetch("/api/add-message-pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId, userMessageId, aiResponseId }),
+      });
+      await fetch("/api/update-last-modified", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId }),
+      });
+      await fetchUserChats();
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        const nextErrId = `err-ai-${Date.now()}`;
+        setError("Retry failed. Please try again.");
+        setFailedSendInfo({
+          promptText,
+          tempAiId,
+          historySnapshot,
+          userMessageId,
+          errorBubbleId: nextErrId,
+        });
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== tempAiId),
+          {
+            id: nextErrId,
+            role: "bot",
+            text: "⚠️ Server error. Please try again later.",
+          },
+        ]);
+      }
+    } finally {
+      aiAbortRef.current = null;
+      setIsWakingServer(false);
       setLoading(false);
     }
   };
@@ -940,7 +1301,7 @@ export default function AskDoubtClient() {
   };
 
   // 1. Duplicated sendMessage logic, renamed to resendEditedMessage
-  const resendEditedMessage = async (text, tempUserId) => {
+  const resendEditedMessage = async (text, tempUserId, historyMessages = []) => {
     if (!text.trim()) return;
 
     if (!userEmail) {
@@ -1068,13 +1429,11 @@ export default function AskDoubtClient() {
       }
 
       const tempAiId = `temp-ai-${Date.now()}-${Math.random()}`;
-      const aiText = await fetchAiResponseWithStreaming(cleanPrompt, tempAiId);
-
-      socket.current?.emit("send-message", {
-        roomId: convoId,
-        senderEmail: "AI",
-        text: aiText,
-      });
+      const aiText = await fetchAiResponseWithStreaming(
+        cleanPrompt,
+        tempAiId,
+        historyMessages
+      );
 
       setLoading(false);
 
@@ -1098,6 +1457,13 @@ export default function AskDoubtClient() {
           prev.map((m) => (m.id === tempAiId ? { ...m, id: aiResponseId } : m))
         );
       }
+      socket.current?.emit("send-message", {
+        roomId: convoId,
+        id: aiResponseId,
+        messageId: aiResponseId,
+        senderEmail: "AI",
+        text: aiText,
+      });
 
       await fetch("/api/add-message-pair", {
         method: "POST",
@@ -1183,7 +1549,11 @@ export default function AskDoubtClient() {
           messageId: targetId,
           newText: displayPrompt,
         });
-        await resendEditedMessage(trimmedText, tempUserId);
+        await resendEditedMessage(
+          trimmedText,
+          tempUserId,
+          previousMessages.slice(0, index)
+        );
       } else {
         setMessages(previousMessages);
         setLoading(false);
@@ -1193,6 +1563,57 @@ export default function AskDoubtClient() {
       setMessages(previousMessages);
       setLoading(false);
       toast.error("Something went wrong.");
+    }
+  };
+
+  const handleRegenerateAi = async (aiIndex) => {
+    const pairedUserMsg = messages[aiIndex - 1];
+    if (
+      !pairedUserMsg ||
+      pairedUserMsg.role !== "user" ||
+      !pairedUserMsg.id ||
+      String(pairedUserMsg.id).startsWith("temp-")
+    ) {
+      toast.error("Cannot regenerate this response right now.");
+      return;
+    }
+
+    const previousMessages = messages;
+    const tempUserId = `temp-${Date.now()}-${Math.random()}`;
+    const clonedUser = {
+      ...pairedUserMsg,
+      id: tempUserId,
+    };
+
+    setMessages((prev) => [...prev.slice(0, aiIndex - 1), clonedUser]);
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch("/api/edit-ai-message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messageId: pairedUserMsg.id,
+          convoId,
+        }),
+      });
+      const result = await res.json();
+      if (res.ok && result.success) {
+        await resendEditedMessage(
+          pairedUserMsg.text,
+          tempUserId,
+          previousMessages.slice(0, aiIndex - 1)
+        );
+      } else {
+        setMessages(previousMessages);
+        setLoading(false);
+        toast.error(result.message || "Could not regenerate response.");
+      }
+    } catch {
+      setMessages(previousMessages);
+      setLoading(false);
+      toast.error("Failed to regenerate response.");
     }
   };
 
@@ -1445,71 +1866,7 @@ export default function AskDoubtClient() {
     win.print();
   };
 
-  useEffect(() => {
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      // console.warn("Speech Recognition not supported in this browser.");
-      return;
-    }
-
-    const recognition = new SpeechRecognition();
-    recognition.lang = "en-US";
-    recognition.interimResults = true; // for live preview
-    recognition.continuous = false; // stops after one pause in speech
-
-    recognition.onresult = (event) => {
-      let interim = "";
-      let final = "";
-
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        const transcript = event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          final += transcript + " ";
-        } else {
-          interim += transcript + " ";
-        }
-      }
-
-      if (final) {
-        setInput((prev) => prev + " " + final);
-      }
-      setLiveTranscript(interim);
-    };
-
-    recognition.onend = () => {
-      setListening(false);
-      setLiveTranscript(""); // clear interim preview
-    };
-
-    recognition.onerror = (e) => {
-      const errType = e?.error || "";
-      if (errType === "no-speech" || errType === "aborted") {
-        setListening(false);
-        setLiveTranscript("");
-        return;
-      }
-      console.error("Speech Recognition Error:", e);
-      setListening(false);
-      setLiveTranscript("");
-    };
-
-    recognitionRef.current = recognition;
-  }, []);
-
-  const toggleListening = () => {
-    if (!recognitionRef.current) return;
-
-    if (listening) {
-      recognitionRef.current.stop();
-    } else {
-      recognitionRef.current.start();
-      setLiveTranscript("");
-    }
-
-    setListening((prev) => !prev);
-  };
+  // Voice input is managed via useVoiceInput hook
 
   const speakText = (text) => {
     if (!text) return;
@@ -1578,6 +1935,10 @@ export default function AskDoubtClient() {
     const convoChanged = prev.convoId !== convoId;
     const newMessageAdded = messages.length > prev.count;
     prevScrollMetaRef.current = { convoId, count: messages.length };
+    if (suppressAutoScrollRef.current) {
+      suppressAutoScrollRef.current = false;
+      return;
+    }
     if (convoChanged || newMessageAdded) {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
@@ -1765,9 +2126,26 @@ return (
 
             {/* Chat history */}
             <div className="thin-scroll flex-1 overflow-y-auto px-3 py-1">
-              <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-2 mb-2">History</p>
-              {user_ai_chats.length > 0 ? (
-                user_ai_chats.map((chat, idx) => (
+              <div className="flex items-center justify-between px-2 mb-2">
+                <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0]">
+                  {showArchived ? "Archived" : "History"}
+                </p>
+                {user_ai_chats.some((c) => c.archived) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowArchived((s) => !s)}
+                    className="text-[10px] text-[#5C6B5C] hover:underline bg-transparent border-none cursor-pointer"
+                  >
+                    {showArchived
+                      ? "Active"
+                      : `Archived (${user_ai_chats.filter((c) => c.archived).length})`}
+                  </button>
+                )}
+              </div>
+              {user_ai_chats.filter((c) => Boolean(c.archived) === showArchived).length > 0 ? (
+                user_ai_chats
+                  .filter((c) => Boolean(c.archived) === showArchived)
+                  .map((chat, idx) => (
                   <div key={chat._id || chat.convoId || idx} className="relative group mb-0.5">
                     <AnimatePresence>
                       {editingChatId === chat._id ? (
@@ -1838,6 +2216,14 @@ return (
                             <Pin size={13} /> Pin to top
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleArchiveChat(chat)}
+                          className="ctx-btn"
+                        >
+                          {chat.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                          {chat.archived ? "Unarchive" : "Archive"}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -2008,12 +2394,25 @@ return (
 
                 {/* Messages */}
                 <div
+                  ref={messagesContainerRef}
                   onScroll={(e) => {
                     const el = e.currentTarget;
                     setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 220);
                   }}
                   className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-44"
                 >
+                  {hasOlderMessages && (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={loadOlderMessages}
+                        disabled={loadingOlder}
+                        className="px-3 py-1 rounded-full bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#5C6B5C] hover:bg-[#EDE7DA] transition cursor-pointer disabled:opacity-50"
+                      >
+                        {loadingOlder ? "Loading older messages..." : "Load earlier messages"}
+                      </button>
+                    </div>
+                  )}
                   {messages.length <= 1 && messages[0]?.role === "system" && (
                     <div className="max-w-2xl mx-auto pt-4 pb-2">
                       <p className="text-xs uppercase tracking-[0.08em] text-[#A09B92] mb-3 flex items-center gap-1.5">
@@ -2148,6 +2547,24 @@ return (
                               )}
                               {msg.id && !String(msg.id).startsWith("temp-") && msg.role !== "system" && (
                                 <>
+                                  {msg.role !== "user" && !msg.isImg && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRegenerateAi(index)}
+                                      className="msg-action"
+                                      title="Regenerate answer"
+                                    >
+                                      <RefreshCw size={11} /> Regenerate
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleForkConversation(msg.id)}
+                                    className="msg-action"
+                                    title="Branch into new conversation from here"
+                                  >
+                                    <GitBranch size={11} /> Fork
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -2221,11 +2638,16 @@ return (
                   ))}
 
                   {loading && (
-                    <div className="flex justify-start items-center gap-3">
+                    <div className="flex flex-wrap justify-start items-center gap-3">
                       <div className="bubble-ai px-4 py-2.5 text-sm text-[#A09B92] flex items-center gap-2">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "0ms" }} />
                         <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "150ms" }} />
                         <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "300ms" }} />
+                        {isWakingServer && (
+                          <span className="text-xs text-[#7A7568] ml-1">
+                            Waking AI server…
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -2236,7 +2658,20 @@ return (
                       </button>
                     </div>
                   )}
-                  {error && <div className="text-sm text-[#B94040] px-2">{error}</div>}
+                  {(error || failedSendInfo) && (
+                    <div className="flex items-center gap-3 text-sm text-[#B94040] px-2">
+                      <span>{error || "Message failed to send."}</span>
+                      {failedSendInfo?.userMessageId && (
+                        <button
+                          type="button"
+                          onClick={handleRetryFailedAi}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer hover:bg-[#1C1F1A] transition"
+                        >
+                          <RefreshCw size={11} /> Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div ref={messagesEndRef} />
                 </div>
 
@@ -2254,20 +2689,41 @@ return (
                 <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-40">
                   <div className="max-w-4xl mx-auto">
                     <div className="flex items-center gap-1.5 mb-2 overflow-x-auto">
-                      {AI_MODES.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setAiMode(m.id)}
-                          className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap ${
-                            aiMode === m.id
-                              ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
-                              : "bg-[#FDFAF5] text-[#7A7568] border-[#D6CFBF] hover:bg-[#EDE7DA]"
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
+                      {allAiModes.map((m) => {
+                        const isCustom = String(m.id).startsWith("custom-");
+                        return (
+                          <div key={m.id} className="inline-flex items-center gap-0.5 flex-shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setAiMode(m.id)}
+                              className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap ${
+                                aiMode === m.id
+                                  ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                                  : "bg-[#FDFAF5] text-[#7A7568] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                            {isCustom && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCustomMode(m.id)}
+                                className="text-[10px] px-1 text-[#A09B92] hover:text-[#B94040] bg-transparent border-none cursor-pointer"
+                                title="Delete custom mode"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setShowNewModeModal(true)}
+                        className="text-[11px] px-2.5 py-1 rounded-full border border-dashed border-[#D6CFBF] bg-transparent text-[#5C6B5C] hover:bg-[#EDE7DA] cursor-pointer whitespace-nowrap inline-flex items-center gap-1 flex-shrink-0"
+                      >
+                        <Plus size={11} /> Mode
+                      </button>
                     </div>
                     {replyingTo && (
                       <div className="mb-2 px-3 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
@@ -2384,6 +2840,57 @@ return (
           senderLabel={forwardTarget?.senderLabel}
           onClose={() => setForwardTarget(null)}
         />
+        {showNewModeModal && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+            onClick={() => setShowNewModeModal(false)}
+          >
+            <div
+              className="w-full max-w-sm bg-[#FDFAF5] border border-[#D6CFBF] rounded-2xl shadow-xl p-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="serif text-[1.1rem] text-[#1C1F1A] mb-3">
+                New Custom AI Mode
+              </h3>
+              <label className="block text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1">
+                Mode Name
+              </label>
+              <input
+                type="text"
+                value={newModeLabel}
+                onChange={(e) => setNewModeLabel(e.target.value)}
+                placeholder="e.g. DSA Interviewer"
+                className="modal-input mb-3"
+              />
+              <label className="block text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1">
+                System Instruction
+              </label>
+              <textarea
+                rows={3}
+                value={newModePrefix}
+                onChange={(e) => setNewModePrefix(e.target.value)}
+                placeholder="Ask guiding questions and give Big-O analysis…"
+                className="modal-input mb-4"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewModeModal(false)}
+                  className="px-3.5 py-1.5 rounded-lg border border-[#D6CFBF] text-xs text-[#7A7568] bg-transparent cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateCustomMode}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer"
+                >
+                  Save Mode
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <GlobalSearchModal />
       </>
     </Suspense>

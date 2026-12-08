@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { X, Users, UserPlus, LogOut, Trash2, Check } from "lucide-react";
+import { X, Users, UserPlus, LogOut, Trash2, Check, Shield, Link2, Copy } from "lucide-react";
 import { toast } from "sonner";
+import { copyToClipboard } from "@/lib/clipboard";
 
 export default function GroupMembersDrawer({
   open,
@@ -17,6 +18,8 @@ export default function GroupMembersDrawer({
   const [members, setMembers] = useState([]);
   const [isGroup, setIsGroup] = useState(false);
   const [groupName, setGroupName] = useState("");
+  const [inviteCode, setInviteCode] = useState(null);
+  const [admins, setAdmins] = useState([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -30,6 +33,8 @@ export default function GroupMembersDrawer({
         setMembers(Array.isArray(data.members) ? data.members : []);
         setIsGroup(Boolean(data.isGroup));
         setGroupName(data.groupName || "");
+        setInviteCode(data.inviteCode || null);
+        setAdmins(Array.isArray(data.admins) ? data.admins : []);
       }
     } catch {
       toast.error("Could not load chat members.");
@@ -44,7 +49,68 @@ export default function GroupMembersDrawer({
     }
   }, [open, chatboxId]);
 
+  const handleCreateOrCopyInvite = async () => {
+    if (!chatboxId) return;
+    setBusy(true);
+    try {
+      let code = inviteCode;
+      if (!code) {
+        const res = await fetch("/api/chatboxes/invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "create", chatboxId }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          toast.error(data.message || "Could not create invite link.");
+          return;
+        }
+        code = data.inviteCode;
+        setInviteCode(code);
+      }
+      const url = `${window.location.origin}/chat?invite=${code}`;
+      const ok = await copyToClipboard(url);
+      if (ok) toast.success("Group invite link copied!");
+      else toast.info(`Invite link: ${url}`);
+    } catch {
+      toast.error("Could not create invite link.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleAdmin = async (memberEmail) => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/chatboxes/manage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "toggle_admin",
+          chatboxId,
+          memberEmail,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "Could not update admin role.");
+        return;
+      }
+      toast.success("Updated admin role.");
+      await loadMembers();
+      onGroupUpdated?.({ admins: data.admins });
+    } catch {
+      toast.error("Failed to update role.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!open) return null;
+
+  const callerIsAdmin =
+    admins.length === 0 ||
+    admins.some((a) => String(a).toLowerCase() === String(userEmail || "").toLowerCase());
 
   const handleRenameGroup = async () => {
     if (!groupName.trim()) {
@@ -153,27 +219,39 @@ export default function GroupMembersDrawer({
         </div>
 
         {isGroup && (
-          <div className="mt-4 pb-4 border-b border-[#E8E2D6]">
-            <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-[#7A7568] mb-1.5">
-              Group Name
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={groupName}
-                onChange={(e) => setGroupName(e.target.value)}
-                placeholder="Enter group name"
-                className="modal-input text-xs py-1.5"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleRenameGroup}
-                className="px-3 py-1.5 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer flex items-center gap-1"
-              >
-                <Check size={12} /> Save
-              </button>
+          <div className="mt-4 pb-4 border-b border-[#E8E2D6] space-y-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-[#7A7568] mb-1.5">
+                Group Name
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={groupName}
+                  onChange={(e) => setGroupName(e.target.value)}
+                  placeholder="Enter group name"
+                  className="modal-input text-xs py-1.5"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleRenameGroup}
+                  className="px-3 py-1.5 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer flex items-center gap-1"
+                >
+                  <Check size={12} /> Save
+                </button>
+              </div>
             </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleCreateOrCopyInvite}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#F3EDE1] border border-[#D6CFBF] text-xs font-medium text-[#3A4A3A] hover:bg-[#EDE7DA] cursor-pointer"
+            >
+              {inviteCode ? <Copy size={12} /> : <Link2 size={12} />}
+              {inviteCode ? "Copy Group Invite Link" : "Create Group Invite Link"}
+            </button>
           </div>
         )}
 
@@ -217,23 +295,39 @@ export default function GroupMembersDrawer({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-[#1C1F1A] truncate">
+                      <p className="text-xs font-medium text-[#1C1F1A] truncate flex items-center gap-1">
                         {m.name} {isSelf ? "(You)" : ""}
+                        {m.isAdmin && (
+                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#EDF2EC] border border-[#B8C7B4] text-[#3A4A3A] font-semibold">
+                            Admin
+                          </span>
+                        )}
                       </p>
                       <p className="text-[10px] text-[#7A7568] truncate">{m.email}</p>
                     </div>
                   </div>
 
-                  {isGroup && !isSelf && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleRemoveMember(m.email)}
-                      title="Remove from group"
-                      className="p-1.5 rounded-md text-[#B94040] hover:bg-[#FCEAEA] bg-transparent border-none cursor-pointer"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                  {isGroup && !isSelf && callerIsAdmin && (
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleToggleAdmin(m.email)}
+                        title={m.isAdmin ? "Remove admin" : "Make admin"}
+                        className="p-1.5 rounded-md text-[#3A4A3A] hover:bg-[#EDE7DA] bg-transparent border-none cursor-pointer"
+                      >
+                        <Shield size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleRemoveMember(m.email)}
+                        title="Remove from group"
+                        className="p-1.5 rounded-md text-[#B94040] hover:bg-[#FCEAEA] bg-transparent border-none cursor-pointer"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   )}
                 </div>
               );

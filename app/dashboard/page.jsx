@@ -22,6 +22,7 @@ import {
   Bookmark,
   Trash2,
   Copy,
+  Tag,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -76,6 +77,9 @@ export default function Dashboard() {
   const [aiChats, setAiChats] = useState([]);
   const [bookmarks, setBookmarks] = useState([]);
   const [analytics, setAnalytics] = useState(null);
+  const [selectedTag, setSelectedTag] = useState("ALL");
+  const [editingTagsChatId, setEditingTagsChatId] = useState(null);
+  const [tagDraft, setTagDraft] = useState("");
 
   const loadAllLists = async () => {
     if (!userEmail) return;
@@ -145,13 +149,51 @@ export default function Dashboard() {
     return () => clearTimeout(timer);
   }, [messageQuery]);
 
-  const filteredFriends = friends.filter((f) =>
-    (f.name || f.email).toLowerCase().includes(searchFriend.toLowerCase())
+  const filteredFriends = friends.filter(
+    (f) =>
+      !f.archived &&
+      (f.name || f.email).toLowerCase().includes(searchFriend.toLowerCase())
   );
 
-  const filteredAIChats = aiChats.filter((c) =>
-    (c.name || c.convoId).toLowerCase().includes(searchChat.toLowerCase())
+  const allAiTags = Array.from(
+    new Set(aiChats.flatMap((c) => (Array.isArray(c.tags) ? c.tags : [])))
   );
+
+  const filteredAIChats = aiChats.filter((c) => {
+    if (c.archived) return false;
+    const matchesQuery = (c.name || c.convoId)
+      .toLowerCase()
+      .includes(searchChat.toLowerCase());
+    const matchesTag =
+      selectedTag === "ALL" ||
+      (Array.isArray(c.tags) && c.tags.includes(selectedTag));
+    return matchesQuery && matchesTag;
+  });
+
+  const handleSaveTags = async (chatId) => {
+    const parsed = tagDraft
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    try {
+      const res = await fetch("/api/chats/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatId, tags: parsed }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setAiChats((prev) =>
+          prev.map((c) => (c._id === chatId ? { ...c, tags: data.tags } : c))
+        );
+        setEditingTagsChatId(null);
+        setTagDraft("");
+        toast.success("Tags updated.");
+      }
+    } catch {
+      toast.error("Failed to save tags.");
+    }
+  };
 
   // handling the logout of a user
   const handleLogout = async () => {
@@ -569,7 +611,7 @@ return (
               </div>
             ) : activeTab === "ai" ? (
               <div className="space-y-3">
-                <div className="search-wrap mb-4">
+                <div className="search-wrap mb-3">
                   <Search size={15} />
                   <input
                     type="text"
@@ -580,28 +622,99 @@ return (
                   />
                 </div>
 
+                {allAiTags.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTag("ALL")}
+                      className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer ${
+                        selectedTag === "ALL"
+                          ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                          : "bg-[#FDFAF5] text-[#7A7568] border-[#D6CFBF]"
+                      }`}
+                    >
+                      All
+                    </button>
+                    {allAiTags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setSelectedTag(tag)}
+                        className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer ${
+                          selectedTag === tag
+                            ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                            : "bg-[#FDFAF5] text-[#7A7568] border-[#D6CFBF]"
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {filteredAIChats.length === 0 && (
                   <p className="text-sm text-[#C4BDB0] py-4">No chats found.</p>
                 )}
                 {filteredAIChats.map(c => (
-                  <div
-                    key={c._id}
-                    onClick={() => router.push(`/ask-doubt?convoId=${c.convoId}`)}
-                    className="list-item"
-                  >
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <div className="item-avatar item-avatar-ai">
-                        <Sparkles size={18} />
+                  <div key={c._id} className="space-y-1.5">
+                    <div
+                      onClick={() => router.push(`/ask-doubt?convoId=${c.convoId}`)}
+                      className="list-item"
+                    >
+                      <div className="flex items-center gap-3 flex-1 min-w-0">
+                        <div className="item-avatar item-avatar-ai">
+                          <Sparkles size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#1C1F1A] truncate">{c.name || "Untitled Chat"}</p>
+                          <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                            <span className="text-xs text-[#A09B92]">AI Assistant</span>
+                            {(c.tags || []).map((t) => (
+                              <span
+                                key={t}
+                                className="text-[10px] px-1.5 py-0.2 rounded bg-[#EDF2EC] text-[#3A4A3A] border border-[#B8C7B4]"
+                              >
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-[#1C1F1A] truncate">{c.name || "Untitled Chat"}</p>
-                        <p className="text-xs text-[#A09B92]">AI Assistant</p>
+                      <div className="flex items-center gap-2 flex-shrink-0 ml-3">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingTagsChatId(editingTagsChatId === c._id ? null : c._id);
+                            setTagDraft((c.tags || []).join(", "));
+                          }}
+                          title="Edit subject tags"
+                          className="p-1.5 rounded-md bg-[#F3EDE1] text-[#5C6B5C] border-none cursor-pointer hover:bg-[#EDE7DA]"
+                        >
+                          <Tag size={12} />
+                        </button>
+                        <p className="text-xs text-[#C4BDB0]">{new Date(c.lastModified).toLocaleDateString()}</p>
+                        <ChevronRight size={16} className="item-chevron" />
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0 ml-3">
-                      <p className="text-xs text-[#C4BDB0]">{new Date(c.lastModified).toLocaleDateString()}</p>
-                      <ChevronRight size={16} className="item-chevron" />
-                    </div>
+                    {editingTagsChatId === c._id && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF]">
+                        <input
+                          type="text"
+                          value={tagDraft}
+                          onChange={(e) => setTagDraft(e.target.value)}
+                          placeholder="Tags comma-separated (e.g. React, Physics)"
+                          className="flex-1 text-xs px-2.5 py-1.5 rounded border border-[#D6CFBF] bg-[#F3EDE1]/40"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveTags(c._id)}
+                          className="px-3 py-1.5 rounded bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

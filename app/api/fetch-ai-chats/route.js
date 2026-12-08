@@ -34,6 +34,7 @@ export async function GET(req) {
         priority: 1,
         owners: 1,
         isPublic: 1,
+        tags: 1,
       })
       .toArray();
 
@@ -47,9 +48,17 @@ export async function GET(req) {
       return bTime - aTime;
     });
 
+    const archivedSet = new Set(
+      Array.isArray(user.archivedAiChatIds)
+        ? user.archivedAiChatIds.map((id) => String(id))
+        : []
+    );
+
     const chatsWithCount = chats.map((chat) => ({
       ...chat,
       ownersCount: Array.isArray(chat.owners) ? chat.owners.length : 0,
+      tags: Array.isArray(chat.tags) ? chat.tags : [],
+      archived: archivedSet.has(chat._id.toString()),
     }));
 
     return NextResponse.json({ chats: chatsWithCount });

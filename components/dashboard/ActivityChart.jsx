@@ -69,14 +69,15 @@ export default function ActivityChart({ analytics }) {
             <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#7A7568" }} axisLine={false} tickLine={false} />
             <Tooltip
               contentStyle={{
-                backgroundColor: "#FDFAF5",
-                borderColor: "#D6CFBF",
+                backgroundColor: "var(--chart-tooltip-bg, #FDFAF5)",
+                borderColor: "var(--chart-tooltip-border, #D6CFBF)",
+                color: "var(--chart-tooltip-text, #1C1F1A)",
                 borderRadius: "8px",
                 fontSize: "12px",
               }}
             />
-            <Bar dataKey="ai" name="AI Doubts" fill="#3A4A3A" radius={[4, 4, 0, 0]} />
-            <Bar dataKey="friend" name="Friend Msgs" fill="#8AA082" radius={[4, 4, 0, 0]} />
+            <Bar dataKey="ai" name="AI Doubts" fill="var(--chart-bar-ai, #3A4A3A)" radius={[4, 4, 0, 0]} />
+            <Bar dataKey="friend" name="Friend Msgs" fill="var(--chart-bar-friend, #8AA082)" radius={[4, 4, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
       </div>

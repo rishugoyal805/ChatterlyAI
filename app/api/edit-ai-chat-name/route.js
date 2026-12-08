@@ -6,6 +6,10 @@ import {
   isChatOwner,
   isValidObjectId,
 } from "@/lib/auth";
+import {
+  getAiSocketHttpBase,
+  getInternalSecretHeaders,
+} from "@/lib/internal-auth";
 import axios from "axios";
 
 export async function POST(req) {
@@ -41,15 +45,17 @@ export async function POST(req) {
         { $set: { name: newName.trim() } }
       );
 
-    const aiSocketUrl =
-      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
-      "https://chatterly-backend-2-es62.onrender.com";
+    const aiSocketUrl = getAiSocketHttpBase();
 
     try {
-      await axios.post(`${aiSocketUrl}/emit-chat-rename`, {
-        chatId,
-        newName: newName.trim(),
-      });
+      await axios.post(
+        `${aiSocketUrl}/emit-chat-rename`,
+        {
+          chatId,
+          newName: newName.trim(),
+        },
+        { headers: getInternalSecretHeaders() }
+      );
     } catch (socketErr) {
       console.error("Socket rename notify failed:", socketErr.message);
     }

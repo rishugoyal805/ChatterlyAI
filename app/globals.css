@@ -111,71 +111,339 @@
   background: rgba(139, 92, 246, 0.5);
 }
 
-/* Warm-forest dark mode overrides matching ChatterlyAI palette */
-html.dark body {
-  background: #151814 !important;
-  color: #f1ece1 !important;
+:root {
+  --chart-tooltip-bg: #FDFAF5;
+  --chart-tooltip-border: #D6CFBF;
+  --chart-tooltip-text: #1C1F1A;
+  --chart-bar-ai: #3A4A3A;
+  --chart-bar-friend: #8AA082;
 }
 
-html.dark [class*="bg-[#F3EDE1]"] {
-  background-color: #151814 !important;
+html.dark {
+  color-scheme: dark;
+  --chart-tooltip-bg: #1B211A;
+  --chart-tooltip-border: #343D32;
+  --chart-tooltip-text: #EFECE4;
+  --chart-bar-ai: #6F9A6A;
+  --chart-bar-friend: #A4C79B;
 }
-html.dark [class*="bg-[#FDFAF5]"] {
-  background-color: #1e231d !important;
+
+/* Warm-forest dark mode theme overrides */
+html.dark body {
+  background: #121611 !important;
+  color: #efece4 !important;
 }
-html.dark [class*="bg-[#EDE7DA]"] {
-  background-color: #282e26 !important;
+
+/* Exact solid background classes (avoid matching /10, /90 alpha variants) */
+html.dark .bg-\[\#F3EDE1\] {
+  background-color: #121611 !important;
 }
-html.dark [class*="bg-[#EDF2EC]"] {
-  background-color: #1e2920 !important;
+html.dark .bg-\[\#FDFAF5\] {
+  background-color: #1b211a !important;
 }
-html.dark [class*="bg-[#F7F2E8]"] {
-  background-color: #1a1f19 !important;
+html.dark .bg-\[\#EDE7DA\],
+html.dark .hover\:bg-\[\#EDE7DA\]:hover {
+  background-color: #252d23 !important;
 }
-html.dark [class*="text-[#1C1F1A]"] {
-  color: #f1ece1 !important;
+html.dark .hover\:bg-\[\#E2DBCC\]:hover {
+  background-color: #2e382b !important;
 }
-html.dark [class*="text-[#4A4540]"] {
-  color: #d3ccc0 !important;
+html.dark .bg-\[\#EDF2EC\] {
+  background-color: #1d2b1f !important;
 }
-html.dark [class*="text-[#7A7568]"] {
-  color: #a9a294 !important;
+html.dark .bg-\[\#F7F2E8\] {
+  background-color: #181d17 !important;
 }
-html.dark [class*="border-[#D6CFBF]"],
-html.dark [class*="border-[#E8E2D6]"],
-html.dark [class*="border-[#B8C7B4]"] {
-  border-color: #343c32 !important;
+html.dark .bg-white {
+  background-color: #141913 !important;
+}
+
+/* Translucent header, footer & card surfaces */
+html.dark .bg-\[\#F3EDE1\]\/90,
+html.dark .bg-\[\#F3EDE1\]\/95 {
+  background-color: rgba(18, 22, 17, 0.92) !important;
+}
+html.dark .bg-\[\#F3EDE1\]\/40,
+html.dark .bg-\[\#F3EDE1\]\/60,
+html.dark .bg-\[\#F3EDE1\]\/70,
+html.dark .bg-\[\#F3EDE1\]\/85 {
+  background-color: rgba(29, 36, 28, 0.72) !important;
+}
+html.dark .hover\:bg-\[\#EDE7DA\]\/60:hover {
+  background-color: rgba(37, 45, 35, 0.75) !important;
+}
+html.dark .bg-\[\#1C1F1A\] {
+  background-color: #161b15 !important;
+  color: #f3ede1 !important;
+}
+html.dark button.bg-\[\#1C1F1A\],
+html.dark a.bg-\[\#1C1F1A\] {
+  background-color: #324a34 !important;
+  color: #f3ede1 !important;
+}
+html.dark .bg-\[\#3A4A3A\] {
+  background-color: #324a34 !important;
+}
+html.dark .hover\:bg-\[\#1C1F1A\]:hover,
+html.dark .hover\:bg-\[\#3A4A3A\]:hover {
+  background-color: #3e5c41 !important;
+}
+
+/* Text colors */
+html.dark .text-\[\#1C1F1A\],
+html.dark .hover\:text-\[\#1C1F1A\]:hover {
+  color: #efece4 !important;
+}
+html.dark .text-\[\#4A4540\] {
+  color: #cfc9bc !important;
+}
+html.dark .text-\[\#7A7568\],
+html.dark .text-\[\#A09B92\] {
+  color: #9c9689 !important;
+}
+html.dark .text-\[\#C4BDB0\] {
+  color: #787368 !important;
+}
+html.dark .text-\[\#3A4A3A\],
+html.dark .text-\[\#5C6B5C\],
+html.dark .text-\[\#4a534a\],
+html.dark .hover\:text-\[\#3A4A3A\]:hover,
+html.dark .hover\:text-\[\#5C6B5C\]:hover {
+  color: #a4c79b !important;
+}
+
+/* Borders */
+html.dark .border-\[\#D6CFBF\],
+html.dark .border-\[\#E8E2D6\] {
+  border-color: #343d32 !important;
+}
+html.dark .border-\[\#B8C7B4\] {
+  border-color: #3a543e !important;
+}
+html.dark .bg-\[\#D6CFBF\],
+html.dark .bg-\[\#E8E2D6\] {
+  background-color: #343d32 !important;
+}
+
+/* Alert & status banners */
+html.dark .bg-\[\#FBF4DC\] {
+  background-color: #2a2513 !important;
+  border-color: #594d21 !important;
+}
+html.dark .text-\[\#7A6A1A\] {
+  color: #e9d27a !important;
+}
+html.dark .bg-\[\#FCEAEA\],
+html.dark .bg-red-50,
+html.dark .hover\:bg-\[\#FCEAEA\]:hover {
+  background-color: #351c1c !important;
+}
+html.dark .border-\[\#F5B8B8\],
+html.dark .border-\[\#F5CACA\],
+html.dark .border-red-200 {
+  border-color: #662d2d !important;
+}
+html.dark .text-\[\#B94040\],
+html.dark .text-red-700 {
+  color: #f29191 !important;
+}
+html.dark .bg-\[\#EAF4EE\] {
+  background-color: #1a2e20 !important;
+  border-color: #2e583a !important;
+}
+html.dark .text-\[\#2A6B3A\] {
+  color: #8ad4a1 !important;
+}
+
+/* Page-level inline CSS classes (higher specificity than <style> tags) */
+html.dark .qa-card-ai {
+  background: #1b211a !important;
+  border-color: #343d32 !important;
+  color: #efece4 !important;
+}
+html.dark .qa-card-friends {
+  background: #2b3f2c !important;
+  border-color: #3d583f !important;
+  color: #f3ede1 !important;
+}
+html.dark .qa-icon-ai,
+html.dark .item-avatar-friends {
+  background: #252d23 !important;
+  color: #a4c79b !important;
+}
+html.dark .item-avatar-ai {
+  background: #324a34 !important;
+  color: #f3ede1 !important;
+}
+html.dark .tab-bar {
+  background: #1b211a !important;
+  border: 1px solid #2e372c;
+}
+html.dark .tab-btn {
+  color: #9c9689 !important;
+}
+html.dark .tab-btn.active {
+  background: #283126 !important;
+  color: #efece4 !important;
+}
+html.dark .list-item {
+  background: #1b211a !important;
+  border-color: #2f382d !important;
+}
+html.dark .list-item:hover {
+  background: #232b21 !important;
+  border-color: #5c7656 !important;
+}
+html.dark .item-chevron {
+  color: #5c6659 !important;
+}
+html.dark .nav-item,
+html.dark .chat-hist-item,
+html.dark .friend-item {
+  color: #9c9689 !important;
+}
+html.dark .nav-item.active,
+html.dark .chat-hist-item.selected,
+html.dark .friend-item.selected,
+html.dark .nav-item:hover,
+html.dark .chat-hist-item:hover,
+html.dark .friend-item:hover {
+  background: #252d23 !important;
+  color: #efece4 !important;
+}
+html.dark .bubble-me,
+html.dark .bubble-user {
+  background: #2d442f !important;
+  color: #f3ede1 !important;
 }
 html.dark .bubble-friend,
+html.dark .bubble-ai,
 html.dark .bubble-bot {
-  background: #1e231d !important;
-  border-color: #343c32 !important;
-  color: #f1ece1 !important;
+  background: #1b211a !important;
+  border-color: #343d32 !important;
+  color: #efece4 !important;
+}
+html.dark .inline-code {
+  background: #273026 !important;
+  color: #b4d3ab !important;
 }
 html.dark .chat-input,
 html.dark .modal-input,
 html.dark .search-input,
 html.dark .rename-input,
+html.dark .form-input,
 html.dark .edit-textarea {
-  background: #1a1f19 !important;
-  border-color: #343c32 !important;
-  color: #f1ece1 !important;
+  background: #141913 !important;
+  border-color: #343d32 !important;
+  color: #efece4 !important;
 }
-html.dark .nav-item.active,
-html.dark .chat-item.selected,
-html.dark .friend-item.selected,
-html.dark .nav-item:hover,
-html.dark .chat-item:hover,
-html.dark .friend-item:hover {
-  background: #282e26 !important;
-  color: #f1ece1 !important;
+html.dark .form-input:disabled {
+  background: #191f18 !important;
+  color: #8c877c !important;
+}
+html.dark .new-chat-btn,
+html.dark .new-friend-btn,
+html.dark .mic-btn {
+  background: #21281f !important;
+  border-color: #343d32 !important;
+  color: #cfc9bc !important;
+}
+html.dark .new-chat-btn:hover,
+html.dark .new-friend-btn:hover,
+html.dark .mic-btn:hover {
+  background: #2a3328 !important;
+  border-color: #5c7656 !important;
+}
+html.dark .send-btn,
+html.dark .save-btn {
+  background: #324a34 !important;
+  color: #f3ede1 !important;
+}
+html.dark .send-btn:hover,
+html.dark .save-btn:hover {
+  background: #3e5c41 !important;
 }
 html.dark .ctx-menu {
-  background: #1e231d !important;
-  border-color: #343c32 !important;
+  background: #1b211a !important;
+  border-color: #343d32 !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+}
+html.dark .ctx-btn {
+  color: #cfc9bc !important;
 }
 html.dark .ctx-btn:hover,
 html.dark .msg-action:hover {
-  background: #282e26 !important;
-  color: #f1ece1 !important;
+  background: #252d23 !important;
+  color: #efece4 !important;
+}
+html.dark .ctx-btn.danger,
+html.dark .msg-action.danger:hover,
+html.dark .logout-btn:hover {
+  color: #f29191 !important;
+}
+html.dark .ctx-btn.danger:hover,
+html.dark .msg-action.danger:hover,
+html.dark .logout-btn:hover {
+  background: #351c1c !important;
+}
+html.dark .msg-action,
+html.dark .logout-btn {
+  color: #9c9689 !important;
+}
+html.dark .skeleton {
+  background: #262e24 !important;
+}
+html.dark .btn-google {
+  background: #222920 !important;
+  border-color: #343d32 !important;
+  color: #efece4 !important;
+}
+html.dark .btn-google:hover {
+  background: #2b3329 !important;
+}
+html.dark .btn-main {
+  background: #324a34 !important;
+  color: #f3ede1 !important;
+}
+html.dark .btn-main:hover {
+  background: #3e5c41 !important;
+}
+html.dark .back-link:hover,
+html.dark .link-sage:hover,
+html.dark .soc:hover {
+  color: #c5e0be !important;
+}
+html.dark .author-card:hover {
+  background: #252d23 !important;
+  border-color: #5c7656 !important;
+}
+
+.md-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.82rem;
+}
+.md-table th {
+  background: #ede7da;
+  color: #1c1f1a;
+  font-weight: 500;
+  padding: 8px 12px;
+  border: 1px solid #d6cfbf;
+  text-align: left;
+}
+.md-table td {
+  border: 1px solid #e8e2d6;
+  padding: 8px 12px;
+  text-align: left;
+}
+html.dark .md-table th {
+  background: #252d23 !important;
+  color: #efece4 !important;
+  border-color: #343d32 !important;
+}
+html.dark .md-table td {
+  border-color: #343d32 !important;
+}
+html.dark .md-table tr:nth-child(even) td {
+  background: #181d17 !important;
 }

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { findUserByEmail, isValidEmail, normalizeEmail } from "@/lib/validation";
+import { sendEmail } from "@/lib/mailer";
 import crypto from "node:crypto";
 
 export async function POST(req) {
@@ -40,6 +41,16 @@ export async function POST(req) {
         used: false,
         createdAt: now,
         expiresAt,
+      });
+
+      const origin = new URL(req.url).origin;
+      const fullResetUrl = `${origin}/reset-password?token=${rawToken}`;
+
+      await sendEmail({
+        to: user.email,
+        subject: "Reset your ChatterlyAI password",
+        text: `Reset your ChatterlyAI password using this link (valid for 30 minutes): ${fullResetUrl}`,
+        html: `<p>Click below to reset your ChatterlyAI password (valid for 30 minutes):</p><p><a href="${fullResetUrl}">Reset Password</a></p>`,
       });
 
       // Expose direct reset link only in non-production local environments

@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { X, Lock, Globe } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { X, Lock, Globe, Users, Trash2 } from "lucide-react";
 import { FaWhatsapp } from "react-icons/fa";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -20,6 +20,50 @@ export default function ShareChatModal({
   handleTogglePublicShare,
   handleSendShare,
 }) {
+  const [collaborators, setCollaborators] = useState([]);
+  const [loadingCollabs, setLoadingCollabs] = useState(false);
+
+  const loadCollaborators = async () => {
+    if (!convoId || convoId === "Temporary Chat") return;
+    setLoadingCollabs(true);
+    try {
+      const res = await fetch(`/api/share-chat/collaborators?convoId=${convoId}`);
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.collaborators)) {
+        setCollaborators(data.collaborators);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingCollabs(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && convoId && convoId !== "Temporary Chat") {
+      loadCollaborators();
+    }
+  }, [open, convoId]);
+
+  const handleRemoveCollaborator = async (targetUserId) => {
+    try {
+      const res = await fetch("/api/share-chat/collaborators", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId, targetUserId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.message || "Could not remove collaborator.");
+        return;
+      }
+      toast.success("Collaborator removed.");
+      setCollaborators((prev) => prev.filter((c) => c.userId !== targetUserId));
+    } catch {
+      toast.error("Failed to remove collaborator.");
+    }
+  };
+
   if (!open) return null;
 
   const activeChat = userAiChats.find((c) => c.convoId === convoId);
@@ -114,6 +158,45 @@ export default function ShareChatModal({
               >
                 Copy
               </button>
+            </div>
+          )}
+        </div>
+
+        <div className="mb-4 p-3 rounded-lg bg-[#F3EDE1] border border-[#D6CFBF] space-y-2">
+          <p className="flex items-center gap-1.5 text-xs font-medium text-[#1C1F1A]">
+            <Users size={13} className="text-[#5C6B5C]" /> Collaborators ({collaborators.length})
+          </p>
+          {loadingCollabs ? (
+            <p className="text-[11px] text-[#7A7568]">Loading collaborators…</p>
+          ) : collaborators.length <= 1 ? (
+            <p className="text-[11px] text-[#7A7568]">Only you have edit access right now.</p>
+          ) : (
+            <div className="space-y-1.5 max-h-28 overflow-y-auto">
+              {collaborators.map((c) => (
+                <div
+                  key={c.userId}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#FDFAF5] border border-[#E8E2D6] text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-[#1C1F1A] truncate block">
+                      {c.email} {c.isSelf ? "(You)" : ""}
+                    </span>
+                    <span className="text-[10px] text-[#7A7568]">
+                      {c.isPrimary ? "Primary Owner" : "Editor"}
+                    </span>
+                  </div>
+                  {!c.isPrimary && !c.isSelf && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCollaborator(c.userId)}
+                      className="p-1 rounded text-[#B94040] hover:bg-[#FCEAEA] bg-transparent border-none cursor-pointer"
+                      title="Remove access"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>

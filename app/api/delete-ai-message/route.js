@@ -5,6 +5,10 @@ import {
   isChatOwner,
   isValidObjectId,
 } from "@/lib/auth";
+import {
+  getAiSocketHttpBase,
+  getInternalSecretHeaders,
+} from "@/lib/internal-auth";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -80,14 +84,15 @@ export async function POST(req) {
       _id: { $in: [userMsgId, aiMsgId].filter(Boolean) },
     });
 
-    const aiSocketUrl =
-      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
-      "https://chatterly-backend-2-es62.onrender.com";
+    const aiSocketUrl = getAiSocketHttpBase();
 
     try {
       await fetch(`${aiSocketUrl}/emit-delete`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...getInternalSecretHeaders(),
+        },
         body: JSON.stringify({ roomId: convoId, messageId }),
       });
     } catch (socketErr) {

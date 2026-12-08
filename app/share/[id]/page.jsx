@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { Lock, ArrowLeft, Sparkles } from "lucide-react";
+import MarkdownRenderer from "@/components/MarkdownRenderer";
+import ThemeToggle from "@/components/ThemeToggle";
 
 export default function PublicSharedChatPage() {
   const params = useParams();
@@ -53,12 +53,15 @@ export default function PublicSharedChatPage() {
             <Lock size={11} /> Read-only
           </span>
         </div>
-        <Link
-          href="/login"
-          className="text-xs font-medium px-3.5 py-2 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] hover:bg-[#1C1F1A] transition-colors no-underline"
-        >
-          Open ChatterlyAI
-        </Link>
+        <div className="flex items-center gap-2.5">
+          <ThemeToggle />
+          <Link
+            href="/login"
+            className="text-xs font-medium px-3.5 py-2 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] hover:bg-[#1C1F1A] transition-colors no-underline"
+          >
+            Open ChatterlyAI
+          </Link>
+        </div>
       </header>
 
       <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-8">
@@ -129,9 +132,10 @@ export default function PublicSharedChatPage() {
                         />
                       ) : (
                         <div className="prose prose-sm max-w-none">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                            {msg.text}
-                          </ReactMarkdown>
+                          <MarkdownRenderer
+                            content={msg.text}
+                            isMe={msg.role === "user"}
+                          />
                         </div>
                       )}
                     </div>

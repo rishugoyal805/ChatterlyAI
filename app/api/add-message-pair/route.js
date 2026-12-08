@@ -6,6 +6,10 @@ import {
   isChatOwner,
   isValidObjectId,
 } from "@/lib/auth";
+import {
+  getAgenticBackendUrl,
+  getInternalSecretHeaders,
+} from "@/lib/internal-auth";
 import axios from "axios";
 
 export async function POST(req) {
@@ -53,12 +57,7 @@ export async function POST(req) {
       .collection("conversations")
       .findOne({ _id: new ObjectId(convoId) });
 
-    const rawAgenticUrl =
-      process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL ||
-      process.env.NEXT_PUBLIC_BACKEND_URL;
-    const agenticBackendUrl = rawAgenticUrl
-      ? rawAgenticUrl.replace(/\/+$/, "")
-      : null;
+    const agenticBackendUrl = getAgenticBackendUrl();
 
     if (conversation?.messages?.length === 1 && agenticBackendUrl) {
       const messagesCollection = db.collection("messages");
@@ -76,36 +75,50 @@ export async function POST(req) {
         } ${aiResponse?.text || ""}`.trim();
 
       try {
+        const headers = getInternalSecretHeaders();
         let renameRes;
+        const callTitleEndpoint = async () => {
+          try {
+            return await axios.post(
+              `${agenticBackendUrl}/generate-title`,
+              {
+                user_message: userMessage?.text || "",
+                ai_response: aiResponse?.text || "",
+              },
+              { timeout: 15000, headers }
+            );
+          } catch (err) {
+            const st = err?.response?.status;
+            if (st === 404 || st === 405) {
+              return await axios.post(
+                `${agenticBackendUrl}/chat`,
+                { user_id: "Name Maker", message: summaryInput },
+                { timeout: 15000, headers }
+              );
+            }
+            throw err;
+          }
+        };
+
         try {
-          renameRes = await axios.post(
-            `${agenticBackendUrl}/chat`,
-            {
-              user_id: "Name Maker",
-              message: summaryInput,
-            },
-            { timeout: 15000 }
-          );
+          renameRes = await callTitleEndpoint();
         } catch (err) {
           if (err.code === "ECONNRESET") {
             console.warn("ECONNRESET, retrying in 2s...");
             await new Promise((res) => setTimeout(res, 2000));
-            renameRes = await axios.post(
-              `${agenticBackendUrl}/chat`,
-              {
-                user_id: "Name Maker",
-                message: summaryInput,
-              },
-              { timeout: 15000 }
-            );
+            renameRes = await callTitleEndpoint();
           } else {
             throw err;
           }
         }
 
+        const directTitle =
+          typeof renameRes.data?.title === "string"
+            ? renameRes.data.title.trim().slice(0, 40)
+            : "";
         const raw = renameRes.data?.response;
         const match = raw?.match(/"title"\s*:\s*"([^"]{2,35}?)"/i);
-        const title = match?.[1] || "Untitled Chat";
+        const title = directTitle || match?.[1] || "Untitled Chat";
 
         if (title) {
           await db.collection("chats").updateOne(

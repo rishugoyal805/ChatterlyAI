@@ -79,6 +79,10 @@ export async function POST(req) {
     const updateSet = {
       isGroup: nextParticipants.length > 2,
       lastModified: now,
+      admins:
+        Array.isArray(chatbox.admins) && chatbox.admins.length > 0
+          ? chatbox.admins
+          : [authUser.email],
     };
     if (cleanGroupName) {
       updateSet.groupName = cleanGroupName;

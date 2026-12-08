@@ -2,6 +2,14 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
+import {
+  buildConversationHistory,
+  buildUserContextPayload,
+} from "@/lib/ai-context";
+import {
+  getAgenticBackendUrl,
+  getInternalSecretHeaders,
+} from "@/lib/internal-auth";
 import { ObjectId } from "mongodb";
 import axios from "axios";
 
@@ -56,7 +64,7 @@ export async function POST(req) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const agenticUrl = process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL;
+    const agenticUrl = getAgenticBackendUrl();
     if (!agenticUrl) {
       return NextResponse.json(
         { error: "Agentic backend URL not configured" },
@@ -64,19 +72,153 @@ export async function POST(req) {
       );
     }
 
-    const endpoint = `${agenticUrl.replace(/\/+$/, "")}/chat`;
+    const sanitizedReply =
+      replyTo && typeof replyTo === "object" && replyTo.text
+        ? {
+            messageId: replyTo.messageId ? String(replyTo.messageId) : null,
+            senderName: String(replyTo.senderName || "User"),
+            text: String(replyTo.text).slice(0, 180),
+          }
+        : null;
+
+    const rawMessageIds = Array.isArray(chatbox.messages) ? chatbox.messages : [];
+    let scopedMessageIds = rawMessageIds;
+    if (replaceMessageId && isValidObjectId(String(replaceMessageId))) {
+      const replaceIdx = rawMessageIds.findIndex(
+        (mId) => mId?.toString() === String(replaceMessageId)
+      );
+      if (replaceIdx >= 0) {
+        scopedMessageIds = rawMessageIds.slice(0, replaceIdx);
+      }
+    }
+    const recentIds = scopedMessageIds.slice(-14).filter(Boolean);
+    const recentObjectIds = recentIds
+      .map((id) => {
+        try {
+          return id instanceof ObjectId ? id : new ObjectId(String(id));
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+
+    const historyDocsRaw = recentObjectIds.length
+      ? await db
+          .collection("frnd_msg")
+          .find({ _id: { $in: recentObjectIds } })
+          .toArray()
+      : [];
+
+    const docById = new Map(
+      historyDocsRaw.map((doc) => [doc._id.toString(), doc])
+    );
+    const orderedHistoryDocs = recentObjectIds
+      .map((id) => docById.get(id.toString()))
+      .filter(Boolean);
+
+    const participantEmails = [
+      ...new Set(
+        [
+          authUser.email,
+          ...orderedHistoryDocs
+            .map((d) => d.senderEmail)
+            .filter((e) => e && e !== "AI"),
+        ]
+          .map((e) => String(e).trim())
+          .filter(Boolean)
+      ),
+    ];
+
+    const [userProfiles, userBookmarks] = await Promise.all([
+      participantEmails.length
+        ? db
+            .collection("users")
+            .find(
+              {
+                email: {
+                  $in: [
+                    ...new Set(
+                      participantEmails.flatMap((e) => [e, e.toLowerCase()])
+                    ),
+                  ],
+                },
+              },
+              { projection: { email: 1, name: 1 } }
+            )
+            .toArray()
+        : Promise.resolve([]),
+      db
+        .collection("bookmarks")
+        .find(
+          {
+            userEmail: {
+              $in: [...new Set([authUser.email, authUser.email.toLowerCase()])],
+            },
+          },
+          { projection: { text: 1 } }
+        )
+        .sort({ createdAt: -1 })
+        .limit(3)
+        .toArray(),
+    ]);
+
+    const nameByEmail = {};
+    for (const profile of userProfiles) {
+      if (profile?.email && profile?.name) {
+        nameByEmail[String(profile.email).trim().toLowerCase()] = String(
+          profile.name
+        ).trim();
+      }
+    }
+
+    const callerName =
+      nameByEmail[String(authUser.email).trim().toLowerCase()] ||
+      authUser.name ||
+      authUser.email;
+
+    const history = buildConversationHistory(orderedHistoryDocs, {
+      limit: 12,
+      currentPrompt: prompt.trim(),
+      nameByEmail,
+    });
+
+    const user_context = buildUserContextPayload({
+      name: callerName,
+      preferredMode: chatbox.isGroup
+        ? "Group Chat Assistant"
+        : "Friend Chat Assistant",
+      chatTitle: chatbox.isGroup
+        ? chatbox.groupName || "Group Chat"
+        : "Friend Chat",
+      tags: chatbox.isGroup ? ["group-chat"] : ["friend-chat"],
+      recentNotes: userBookmarks.map((b) => b?.text).filter(Boolean),
+    });
+
+    const contextualMessage = sanitizedReply
+      ? `Context (replying to ${sanitizedReply.senderName}): "${sanitizedReply.text}"\n\n${prompt.trim()}`
+      : prompt.trim();
+
+    const endpoint = `${agenticUrl}/chat`;
     const payload = {
       user_id: authUser.email,
-      message: prompt.trim(),
+      message: contextualMessage,
+      conversation_id: roomId,
+      history,
+      user_context,
+    };
+
+    const requestOpts = {
+      timeout: 45000,
+      headers: getInternalSecretHeaders(),
     };
 
     let aiRes;
     try {
-      aiRes = await axios.post(endpoint, payload, { timeout: 28000 });
+      aiRes = await axios.post(endpoint, payload, requestOpts);
     } catch (err) {
       if (err?.code === "ECONNRESET") {
         await new Promise((r) => setTimeout(r, 1500));
-        aiRes = await axios.post(endpoint, payload, { timeout: 28000 });
+        aiRes = await axios.post(endpoint, payload, requestOpts);
       } else {
         throw err;
       }
@@ -87,15 +229,6 @@ export async function POST(req) {
       aiRes?.data?.answer ||
       aiRes?.data?.message ||
       "Unexpected response format.";
-
-    const sanitizedReply =
-      replyTo && typeof replyTo === "object" && replyTo.text
-        ? {
-            messageId: replyTo.messageId ? String(replyTo.messageId) : null,
-            senderName: String(replyTo.senderName || "User"),
-            text: String(replyTo.text).slice(0, 180),
-          }
-        : null;
 
     if (replaceMessageId && isValidObjectId(String(replaceMessageId))) {
       const replaceObjId = new ObjectId(String(replaceMessageId));

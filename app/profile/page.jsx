@@ -16,6 +16,8 @@ import {
   Lightbulb,
   LayoutDashboard,
   Ban,
+  Download,
+  Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -53,6 +55,40 @@ export default function ProfilePage() {
   const [user, setUser] = useState({ name: "", image: "" });
   const [hasPassword, setHasPassword] = useState(true);
   const [blockedUsers, setBlockedUsers] = useState([]);
+  const [deleteEmailConfirm, setDeleteEmailConfirm] = useState("");
+  const [deletePwdConfirm, setDeletePwdConfirm] = useState("");
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  const handleExportAccountData = () => {
+    window.location.href = "/api/account/export";
+  };
+
+  const handleDeleteAccount = async () => {
+    setError("");
+    setIsDeletingAccount(true);
+    try {
+      const res = await fetch("/api/account", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          confirmEmail: deleteEmailConfirm,
+          password: deletePwdConfirm,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setError(data.message || "Could not delete account.");
+        return;
+      }
+      localStorage.clear();
+      sessionStorage.clear();
+      window.location.href = "/";
+    } catch {
+      setError("Failed to delete account.");
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
 
   const fetchBlockedUsers = async () => {
     try {
@@ -535,6 +571,60 @@ return (
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Data Export & Account Deletion */}
+          <div className="bg-[#FDFAF5] border border-[#D6CFBF] rounded-xl p-6 md:p-8 mt-6 space-y-5">
+            <div>
+              <h2 className="serif text-[1.1rem] text-[#1C1F1A] flex items-center gap-2 mb-1">
+                <Download size={15} className="text-[#5C6B5C]" /> Export Your Data
+              </h2>
+              <p className="text-xs text-[#7A7568] mb-3">
+                Download a JSON archive of your profile, AI doubt chats, friend chats, and saved notes.
+              </p>
+              <button
+                type="button"
+                onClick={handleExportAccountData}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] text-xs font-medium border-none cursor-pointer hover:bg-[#1C1F1A]"
+              >
+                <Download size={13} /> Download JSON Export
+              </button>
+            </div>
+
+            <div className="pt-4 border-t border-[#E8E2D6]">
+              <h3 className="serif text-[1.05rem] text-[#B94040] flex items-center gap-2 mb-1">
+                <Trash2 size={14} /> Delete Account
+              </h3>
+              <p className="text-xs text-[#7A7568] mb-3">
+                Permanently remove your profile, private AI chats, and bookmarks. Type your email to confirm.
+              </p>
+              <div className="space-y-2.5">
+                <input
+                  type="email"
+                  value={deleteEmailConfirm}
+                  onChange={(e) => setDeleteEmailConfirm(e.target.value)}
+                  placeholder={`Confirm email (${formData.email || "you@example.com"})`}
+                  className="form-input text-xs py-2"
+                />
+                {hasPassword && (
+                  <input
+                    type="password"
+                    value={deletePwdConfirm}
+                    onChange={(e) => setDeletePwdConfirm(e.target.value)}
+                    placeholder="Enter your password"
+                    className="form-input text-xs py-2"
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={isDeletingAccount || !deleteEmailConfirm.trim()}
+                  onClick={handleDeleteAccount}
+                  className="px-4 py-2 rounded-lg bg-[#B94040] text-white text-xs font-medium border-none cursor-pointer hover:bg-[#9A3333] disabled:opacity-50"
+                >
+                  {isDeletingAccount ? "Deleting Account…" : "Permanently Delete Account"}
+                </button>
+              </div>
+            </div>
           </div>
         </main>
       </div>

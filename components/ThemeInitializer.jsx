@@ -11,6 +11,9 @@ export default function ThemeInitializer() {
       } else {
         document.documentElement.classList.remove("dark");
       }
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
     } catch {
       // ignore
     }

@@ -85,6 +85,11 @@ export async function GET(req) {
         ? user.mutedChatboxes.map((id) => String(id))
         : []
     );
+    const archivedSet = new Set(
+      Array.isArray(user.archivedChatboxes)
+        ? user.archivedChatboxes.map((id) => String(id))
+        : []
+    );
 
     const friends = chatboxes.map((chat) => {
       const chatboxId = chat._id.toString();
@@ -104,9 +109,12 @@ export async function GET(req) {
         name: fromArr?.name || chat.groupName || defaultGroupName || null,
         isGroup,
         participants: chat.participants || [],
+        admins: Array.isArray(chat.admins) ? chat.admins : [],
+        inviteCode: chat.inviteCode || null,
         lastModified: fromArr?.lastModified || chat.lastModified,
         pinned: chat.pinned || false,
         muted: mutedSet.has(chatboxId),
+        archived: archivedSet.has(chatboxId),
         unreadCount: unreadByChatbox.get(chatboxId) || 0,
       };
     });

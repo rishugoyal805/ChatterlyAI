@@ -1,5 +1,6 @@
 "use client";
 import { signIn } from "next-auth/react";
+import ThemeToggle from "@/components/ThemeToggle";
 import { useState } from "react";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import Link from "next/link";
@@ -140,13 +141,16 @@ return (
         <div className="w-full max-w-[420px]">
 
           {/* Back */}
-          <Link
-            href="/"
-            className="back-link inline-flex items-center gap-1.5 text-sm text-[#7A7568] mb-6 no-underline transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to home
-          </Link>
+          <div className="flex items-center justify-between mb-6">
+            <Link
+              href="/"
+              className="back-link inline-flex items-center gap-1.5 text-sm text-[#7A7568] no-underline transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to home
+            </Link>
+            <ThemeToggle />
+          </div>
 
           {/* Card */}
           <div className="bg-[#FDFAF5] border border-[#D6CFBF] rounded-2xl p-8 shadow-sm">

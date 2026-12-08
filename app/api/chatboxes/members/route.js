@@ -51,12 +51,19 @@ export async function GET(req) {
       }
     }
 
+    const adminSet = new Set(
+      (Array.isArray(chatbox.admins) ? chatbox.admins : []).map((a) =>
+        String(a).toLowerCase()
+      )
+    );
+
     const members = participants.map((email) => {
       const info = userMap.get(String(email).toLowerCase());
       return {
         email,
         name: info?.name || email.split("@")[0],
         image: info?.image || null,
+        isAdmin: adminSet.has(String(email).toLowerCase()),
       };
     });
 
@@ -64,6 +71,8 @@ export async function GET(req) {
       members,
       isGroup: participants.length > 2 || Boolean(chatbox.isGroup),
       groupName: chatbox.groupName || null,
+      inviteCode: chatbox.inviteCode || null,
+      admins: Array.isArray(chatbox.admins) ? chatbox.admins : [],
     });
   } catch (error) {
     console.error("Get chatbox members error:", error);

@@ -5,6 +5,10 @@ import {
   isChatOwner,
   isValidObjectId,
 } from "@/lib/auth";
+import {
+  getAiSocketHttpBase,
+  getInternalSecretHeaders,
+} from "@/lib/internal-auth";
 import { ObjectId } from "mongodb";
 import axios from "axios";
 
@@ -70,19 +74,21 @@ export async function POST(req) {
       createdAt: new Date(),
     });
 
-    const aiSocketUrl =
-      process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL ||
-      "https://chatterly-backend-2-es62.onrender.com";
+    const aiSocketUrl = getAiSocketHttpBase();
 
     try {
-      await axios.post(`${aiSocketUrl}/emit-share`, {
-        targetEmail: targetUser.email,
-        chatbox: {
-          _id: chatDoc._id,
-          name: chatDoc.name || "Shared Chat",
-          convoId: chatDoc.convoId.toString(),
+      await axios.post(
+        `${aiSocketUrl}/emit-share`,
+        {
+          targetEmail: targetUser.email,
+          chatbox: {
+            _id: chatDoc._id,
+            name: chatDoc.name || "Shared Chat",
+            convoId: chatDoc.convoId.toString(),
+          },
         },
-      });
+        { headers: getInternalSecretHeaders() }
+      );
     } catch (socketErr) {
       console.error("Socket notify failed:", socketErr.message);
     }

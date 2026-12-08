@@ -11,6 +11,8 @@ export async function GET(req) {
   try {
     const { searchParams } = new URL(req.url);
     const convoId = searchParams.get("convoId");
+    const limitParam = searchParams.get("limit");
+    const beforeParam = searchParams.get("before");
 
     if (!isValidObjectId(convoId)) {
       return NextResponse.json(
@@ -37,11 +39,33 @@ export async function GET(req) {
     });
 
     if (!conversation || !conversation.messages?.length) {
-      return NextResponse.json({ messages: [] }, { status: 200 });
+      return NextResponse.json(
+        { messages: [], hasMore: false, nextCursor: null, totalPairs: 0 },
+        { status: 200 }
+      );
     }
 
+    const totalPairs = conversation.messages.length;
+    const parsedLimit = limitParam ? parseInt(limitParam, 10) : NaN;
+    const usePagination = Number.isInteger(parsedLimit) && parsedLimit > 0;
+    const pageSize = usePagination ? Math.min(parsedLimit, 100) : totalPairs;
+
+    const parsedBefore =
+      beforeParam !== null && beforeParam !== ""
+        ? parseInt(beforeParam, 10)
+        : NaN;
+    const endIdx =
+      Number.isInteger(parsedBefore) && parsedBefore >= 0
+        ? Math.min(parsedBefore, totalPairs)
+        : totalPairs;
+    const startIdx = usePagination ? Math.max(0, endIdx - pageSize) : 0;
+
+    const selectedPairs = conversation.messages.slice(startIdx, endIdx);
+    const hasMore = startIdx > 0;
+    const nextCursor = hasMore ? startIdx : null;
+
     const uniqueIdMap = new Map();
-    for (const pair of conversation.messages) {
+    for (const pair of selectedPairs) {
       if (pair?.userMessageId) {
         uniqueIdMap.set(
           pair.userMessageId.toString(),
@@ -68,7 +92,7 @@ export async function GET(req) {
       allMessageDocs.map((doc) => [doc._id.toString(), doc])
     );
 
-    const messages = conversation.messages.map(
+    const messages = selectedPairs.map(
       ({ userMessageId, aiResponseId }) => {
         const userMsg = userMessageId
           ? msgById.get(userMessageId.toString())
@@ -99,7 +123,10 @@ export async function GET(req) {
       }
     );
 
-    return NextResponse.json({ messages }, { status: 200 });
+    return NextResponse.json(
+      { messages, hasMore, nextCursor, totalPairs },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("Error fetching conversation:", error);
     return NextResponse.json({ error: "Server error" }, { status: 500 });

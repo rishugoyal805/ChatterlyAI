@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedDbUser, isChatOwner, isValidObjectId } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
+import {
+  getAgenticBackendUrl,
+  getInternalSecretHeaders,
+} from "@/lib/internal-auth";
 import { ObjectId } from "mongodb";
 import axios from "axios";
 
@@ -133,17 +137,33 @@ export async function POST(req) {
 
     let items = null;
     try {
-      const backendUrl = String(process.env.NEXT_PUBLIC_AGENTIC_BACKEND_URL || "").replace(
-        /\/+$/,
-        ""
-      );
+      const backendUrl = getAgenticBackendUrl();
       if (backendUrl) {
-        const aiRes = await axios.post(
-          `${backendUrl}/chat`,
-          { user_id: user.email, message: prompt },
-          { timeout: 20000 }
-        );
-        const parsed = extractJsonArray(aiRes?.data?.response);
+        const headers = getInternalSecretHeaders();
+        let aiRes;
+        try {
+          // Prefer dedicated structured-JSON endpoint (skips chat memory & routing)
+          aiRes = await axios.post(
+            `${backendUrl}/study-tools`,
+            { mode, transcript },
+            { timeout: 25000, headers }
+          );
+        } catch (err) {
+          const status = err?.response?.status;
+          if (status === 404 || status === 405) {
+            aiRes = await axios.post(
+              `${backendUrl}/chat`,
+              { user_id: user.email, message: prompt },
+              { timeout: 25000, headers }
+            );
+          } else {
+            throw err;
+          }
+        }
+        const rawItems = Array.isArray(aiRes?.data?.items)
+          ? aiRes.data.items
+          : extractJsonArray(aiRes?.data?.response);
+        const parsed = rawItems;
         if (parsed && parsed.length > 0) {
           if (mode === "flashcards") {
             const valid = parsed

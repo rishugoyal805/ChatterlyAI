@@ -9,6 +9,16 @@ import { checkRateLimit, getClientIp } from "../lib/rate-limit.js";
 import { setTypingStatus, getTypingUsers } from "../lib/typing-store.js";
 import { ensureIndexes } from "../lib/mongodb.js";
 import { stripMarkdownForSpeech } from "../lib/browser-notify.js";
+import { sendEmail } from "../lib/mailer.js";
+import {
+  buildConversationHistory,
+  buildUserContextPayload,
+} from "../lib/ai-context.js";
+import { resolveSocketUrl } from "../lib/socket-config.js";
+import {
+  extractSocketHttpOrigin,
+  getInternalSecretHeaders,
+} from "../lib/internal-auth.js";
 
 test("normalizeEmail trims and lowercases strings", () => {
   assert.equal(normalizeEmail("  User@Example.COM "), "user@example.com");
@@ -128,4 +138,109 @@ test("stripMarkdownForSpeech strips fenced code, links, and formatting cleanly",
   assert.ok(output.includes("Hello World"));
   assert.ok(output.includes("this link"));
   assert.ok(output.includes("Code block."));
+});
+
+test("sendEmail returns sent: false gracefully when provider is unconfigured", async () => {
+  const prev = process.env.RESEND_API_KEY;
+  delete process.env.RESEND_API_KEY;
+  try {
+    const res = await sendEmail({
+      to: "user@example.com",
+      subject: "Test",
+      text: "Hello",
+    });
+    assert.equal(res.sent, false);
+  } finally {
+    if (prev !== undefined) process.env.RESEND_API_KEY = prev;
+  }
+});
+
+test("buildConversationHistory filters placeholders, maps roles, and avoids duplicate tail", () => {
+  const sample = [
+    { role: "system", text: "Start A Conversation" },
+    { role: "user", senderName: "alice@example.com", text: "Hello there" },
+    { role: "bot", text: "Hi Alice! How can I help?" },
+    { role: "user", senderEmail: "bob@example.com", deleted: true, text: "This message was deleted" },
+    { role: "ai", isImg: true, text: "sunset over mountains" },
+    { role: "user", senderEmail: "alice@example.com", text: "@ai summarize this" },
+  ];
+
+  const history = buildConversationHistory(sample, {
+    currentPrompt: "summarize this",
+    nameByEmail: { "alice@example.com": "Alice" },
+  });
+
+  assert.equal(history.length, 3);
+  assert.deepEqual(history[0], { role: "user", sender: "Alice", content: "Hello there" });
+  assert.deepEqual(history[1], {
+    role: "assistant",
+    sender: "ChatterlyAI",
+    content: "Hi Alice! How can I help?",
+  });
+  assert.deepEqual(history[2], {
+    role: "assistant",
+    sender: "ChatterlyAI",
+    content: "[Generated image: sunset over mountains]",
+  });
+});
+
+test("buildUserContextPayload normalizes, deduplicates, and caps context fields", () => {
+  const ctx = buildUserContextPayload({
+    name: "  Rishu  ",
+    preferredMode: "Code Expert",
+    chatTitle: "Next.js Auth",
+    tags: ["react", "react", "  auth ", ""],
+    recentNotes: ["Note 1", "Note 1", "Note 2", "Note 3", "Note 4"],
+  });
+
+  assert.equal(ctx.name, "Rishu");
+  assert.equal(ctx.preferred_mode, "Code Expert");
+  assert.equal(ctx.chat_title, "Next.js Auth");
+  assert.deepEqual(ctx.tags, ["react", "auth"]);
+  assert.deepEqual(ctx.recent_notes, ["Note 1", "Note 2", "Note 3"]);
+});
+
+test("resolveSocketUrl supports unified namespace server and legacy split URLs", () => {
+  const prevUnified = process.env.NEXT_PUBLIC_SOCKET_BACKEND_URL;
+  const prevAi = process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL;
+  const prevChat = process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL;
+
+  try {
+    process.env.NEXT_PUBLIC_SOCKET_BACKEND_URL = "https://sockets.example.com/";
+    assert.equal(resolveSocketUrl("ai"), "https://sockets.example.com/ai");
+    assert.equal(resolveSocketUrl("chat"), "https://sockets.example.com/chat");
+
+    delete process.env.NEXT_PUBLIC_SOCKET_BACKEND_URL;
+    process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL = "https://ai-sock.example.com";
+    process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL = "https://chat-sock.example.com";
+    assert.equal(resolveSocketUrl("ai"), "https://ai-sock.example.com");
+    assert.equal(resolveSocketUrl("chat"), "https://chat-sock.example.com");
+  } finally {
+    if (prevUnified === undefined) delete process.env.NEXT_PUBLIC_SOCKET_BACKEND_URL;
+    else process.env.NEXT_PUBLIC_SOCKET_BACKEND_URL = prevUnified;
+    if (prevAi === undefined) delete process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL;
+    else process.env.NEXT_PUBLIC_AI_SOCKET_BACKEND_URL = prevAi;
+    if (prevChat === undefined) delete process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL;
+    else process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL = prevChat;
+  }
+});
+
+test("extractSocketHttpOrigin strips namespace paths and getInternalSecretHeaders adds secret", () => {
+  assert.equal(
+    extractSocketHttpOrigin("https://sockets.example.com/ai/"),
+    "https://sockets.example.com"
+  );
+
+  const prevSecret = process.env.INTERNAL_API_SECRET;
+  try {
+    process.env.INTERNAL_API_SECRET = "top-secret-key";
+    assert.deepEqual(getInternalSecretHeaders(), {
+      "X-Internal-Secret": "top-secret-key",
+    });
+    delete process.env.INTERNAL_API_SECRET;
+    assert.deepEqual(getInternalSecretHeaders(), {});
+  } finally {
+    if (prevSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+    else process.env.INTERNAL_API_SECRET = prevSecret;
+  }
 });
