@@ -3,6 +3,11 @@ import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedDbUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { normalizeEmail } from "@/lib/validation";
 import { ObjectId } from "mongodb";
+import { findUserByEmail } from "@/lib/validation";
+import {
+  getBlockedEmailSet,
+  restoreDirectChatOnUnblock,
+} from "@/lib/block-utils";
 
 export async function GET(req) {
   try {
@@ -53,11 +58,26 @@ export async function POST(req) {
     }
 
     if (action === "unblock") {
+      const unblockVariants = Array.from(
+        new Set([cleanTarget, String(targetEmail || "").trim()].filter(Boolean))
+      );
       await db.collection("users").updateOne(
         { _id: user._id },
-        { $pull: { blockedUsers: cleanTarget } }
+        { $pull: { blockedUsers: { $in: unblockVariants } } }
       );
-      return NextResponse.json({ success: true, action: "unblock" });
+      const restored = await restoreDirectChatOnUnblock(db, user, cleanTarget);
+      const targetDoc =
+        restored?.targetUser || (await findUserByEmail(db, cleanTarget));
+      const blockedByOther = targetDoc
+        ? getBlockedEmailSet(targetDoc).has(normalizeEmail(user.email))
+        : false;
+      return NextResponse.json({
+        success: true,
+        action: "unblock",
+        restoredChatboxId: restored?.chatboxIdStr || null,
+        blockedByOther,
+        isBlocked: blockedByOther,
+      });
     }
 
     if (action === "block") {
@@ -75,9 +95,17 @@ export async function POST(req) {
         },
         { $set: { status: "declined", updatedAt: new Date() } }
       );
+
+      return NextResponse.json({
+        success: true,
+        action: "block",
+        targetEmail: cleanTarget,
+        isBlocked: true,
+        blockedByMe: true,
+      });
     }
 
-    // For both unfriend and block, hide/detach 1:1 chatbox if provided
+    // For unfriend, detach 1:1 chatbox for both users if provided
     if (isValidObjectId(chatboxId)) {
       const chatboxObjId = new ObjectId(chatboxId);
       const chatbox = await db
@@ -85,25 +113,14 @@ export async function POST(req) {
         .findOne({ _id: chatboxObjId });
 
       if (chatbox && isParticipant(chatbox, user.email) && (chatbox.participants || []).length <= 2) {
-        if (action === "unfriend") {
-          await db.collection("users").updateMany(
-            {},
-            { $pull: { frnd_arr: { chatbox_id: chatboxObjId } } }
-          );
-          await db.collection("chatboxes").updateOne(
-            { _id: chatboxObjId },
-            { $addToSet: { deletedBy: { $each: chatbox.participants || [user.email] } } }
-          );
-        } else {
-          await db.collection("users").updateOne(
-            { _id: user._id },
-            { $pull: { frnd_arr: { chatbox_id: chatboxObjId } } }
-          );
-          await db.collection("chatboxes").updateOne(
-            { _id: chatboxObjId },
-            { $addToSet: { deletedBy: user.email } }
-          );
-        }
+        await db.collection("users").updateMany(
+          {},
+          { $pull: { frnd_arr: { chatbox_id: chatboxObjId } } }
+        );
+        await db.collection("chatboxes").updateOne(
+          { _id: chatboxObjId },
+          { $addToSet: { deletedBy: { $each: chatbox.participants || [user.email] } } }
+        );
       }
     }
 

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
-import { findUserByEmail } from "@/lib/validation";
+import { findUserByEmail, normalizeEmail } from "@/lib/validation";
+import { getBlockedEmailSet } from "@/lib/block-utils";
 import { ObjectId } from "mongodb";
 
 export async function GET(req) {
@@ -91,6 +92,41 @@ export async function GET(req) {
         : []
     );
 
+    const myBlockedSet = getBlockedEmailSet(user);
+    const myEmailNormalized = normalizeEmail(effectiveEmail);
+
+    // Batch-fetch blockedUsers for 1:1 peers in one query
+    const directPeerEmails = Array.from(
+      new Set(
+        chatboxes
+          .filter((chat) => !((chat.participants || []).length > 2 || Boolean(chat.isGroup)))
+          .map((chat) =>
+            (chat.participants || []).find(
+              (p) => p.toLowerCase() !== effectiveEmail.toLowerCase()
+            )
+          )
+          .filter(Boolean)
+      )
+    );
+
+    const peerBlockedByOtherSet = new Set();
+    if (directPeerEmails.length > 0) {
+      const regexList = directPeerEmails.map(
+        (e) => new RegExp(`^${e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i")
+      );
+      const peerDocs = await db
+        .collection("users")
+        .find({ email: { $in: regexList } })
+        .project({ email: 1, blockedUsers: 1 })
+        .toArray();
+
+      for (const peerDoc of peerDocs) {
+        if (getBlockedEmailSet(peerDoc).has(myEmailNormalized)) {
+          peerBlockedByOtherSet.add(normalizeEmail(peerDoc.email));
+        }
+      }
+    }
+
     const friends = chatboxes.map((chat) => {
       const chatboxId = chat._id.toString();
       const otherParticipants = (chat.participants || []).filter(
@@ -102,6 +138,9 @@ export async function GET(req) {
       const defaultGroupName = isGroup
         ? otherParticipants.map((p) => p.split("@")[0]).join(", ")
         : null;
+      const peerNormalized = normalizeEmail(friendEmail);
+      const blockedByMe = !isGroup && myBlockedSet.has(peerNormalized);
+      const blockedByOther = !isGroup && peerBlockedByOtherSet.has(peerNormalized);
 
       return {
         chatbox_id: chat._id,
@@ -116,6 +155,9 @@ export async function GET(req) {
         muted: mutedSet.has(chatboxId),
         archived: archivedSet.has(chatboxId),
         unreadCount: unreadByChatbox.get(chatboxId) || 0,
+        blockedByMe,
+        blockedByOther,
+        isBlocked: blockedByMe || blockedByOther,
       };
     });
 

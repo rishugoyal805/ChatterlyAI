@@ -36,6 +36,8 @@ import {
   Archive,
   ArchiveRestore,
   LayoutPanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
@@ -63,13 +65,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useResizablePane } from "@/hooks/useResizablePane";
+import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import {
-  SIDEBAR_DEFAULT_WIDTH,
   STUDY_ROOM_DEFAULT_WIDTH,
-  getSidebarWidthBounds,
   getStudyRoomWidthBounds,
 } from "@/lib/pane-limits";
 import ResizeHandle from "@/components/ResizeHandle";
+import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import { FaCopy } from "react-icons/fa";
 import { MdDelete } from "react-icons/md";
 import { RiEditLine } from "react-icons/ri";
@@ -126,19 +128,17 @@ function ChatPageInner() {
   const [socketConnected, setSocketConnected] = useState(false);
   const lastBgSyncRef = useRef(0);
   const suppressAutoScrollRef = useRef(false);
+  const [sidebarSearch, setSidebarSearch] = useState("");
+  const [sidebarFilter, setSidebarFilter] = useState("all"); // "all" | "unread" | "groups" | "pinned"
   const {
-    width: sidebarWidth,
+    sidebarWidth,
+    collapsed: sidebarCollapsed,
     isDesktop: isSidebarDesktop,
     isDragging: isResizingSidebar,
+    toggleCollapsed: toggleSidebarCollapsed,
     handleResizeStart: handleSidebarResizeStart,
     handleResetWidth: handleResetSidebarWidth,
-  } = useResizablePane({
-    storageKey: "chatterly_sidebar_width",
-    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
-    minBreakpoint: 1024,
-    direction: "left",
-    getBounds: getSidebarWidthBounds,
-  });
+  } = useSidebarLayout();
   const {
     width: studyRoomWidth,
     isDesktop: isStudyRoomDesktop,
@@ -352,6 +352,9 @@ function ChatPageInner() {
               f.chatbox_id === sorted[i]?.chatbox_id &&
               f.name === sorted[i]?.name &&
               Boolean(f.pinned) === Boolean(sorted[i]?.pinned) &&
+              Boolean(f.blockedByMe) === Boolean(sorted[i]?.blockedByMe) &&
+              Boolean(f.blockedByOther) === Boolean(sorted[i]?.blockedByOther) &&
+              Boolean(f.isBlocked) === Boolean(sorted[i]?.isBlocked) &&
               (f.unreadCount || 0) === (sorted[i]?.unreadCount || 0)
           )
         ) {
@@ -359,6 +362,18 @@ function ChatPageInner() {
         }
         return sorted;
       });
+      setSelectedFriend((prev) => {
+        if (!prev?.chatbox_id) return prev;
+        const fresh = sorted.find(
+          (f) => String(f.chatbox_id) === String(prev.chatbox_id)
+        );
+        return fresh ? { ...prev, ...fresh } : prev;
+      });
+      try {
+        sessionStorage.removeItem("chatterly_friends_dirty");
+      } catch {
+        // ignore
+      }
     } catch {
       // ignore
     }
@@ -376,8 +391,15 @@ function ChatPageInner() {
       }
     }, pollMs);
     const onFocus = () => {
+      let dirty = false;
+      try {
+        dirty = sessionStorage.getItem("chatterly_friends_dirty") === "1";
+        if (dirty) sessionStorage.removeItem("chatterly_friends_dirty");
+      } catch {
+        // ignore
+      }
       const now = Date.now();
-      if (now - lastBgSyncRef.current < 15000) return;
+      if (!dirty && now - lastBgSyncRef.current < 15000) return;
       lastBgSyncRef.current = now;
       fetchFriendRequests();
       refreshFriendsList(userEmail);
@@ -519,7 +541,7 @@ function ChatPageInner() {
   }, [chatboxId, userEmail, socketConnected]);
 
   const notifyTyping = (isTyping) => {
-    if (!chatboxId || !userEmail) return;
+    if (!chatboxId || !userEmail || selectedFriend?.isBlocked) return;
     const now = Date.now();
     if (isTyping && now - lastTypingSentRef.current < 2000) return;
     lastTypingSentRef.current = now;
@@ -538,7 +560,9 @@ function ChatPageInner() {
   useEffect(() => {
     if (!userEmail) return;
     const fetchFriends = async () => {
-      const res = await fetch(`/api/get-friends?email=${userEmail}`);
+      const res = await fetch(`/api/get-friends?email=${userEmail}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
       if (!res.ok || !Array.isArray(data?.friends)) return;
       const sorted = [...data.friends].sort((a, b) => {
@@ -555,6 +579,9 @@ function ChatPageInner() {
               f.chatbox_id === sorted[i]?.chatbox_id &&
               f.name === sorted[i]?.name &&
               Boolean(f.pinned) === Boolean(sorted[i]?.pinned) &&
+              Boolean(f.blockedByMe) === Boolean(sorted[i]?.blockedByMe) &&
+              Boolean(f.blockedByOther) === Boolean(sorted[i]?.blockedByOther) &&
+              Boolean(f.isBlocked) === Boolean(sorted[i]?.isBlocked) &&
               (f.unreadCount || 0) === (sorted[i]?.unreadCount || 0)
           )
         ) {
@@ -809,6 +836,13 @@ function ChatPageInner() {
     socket.current.on("receive-message", (message) => {
       const currentRoomId = activeChatboxIdRef.current;
       const incomingRoomId = message?.chatboxId || message?.roomId;
+      const targetChatMeta = friendsRef.current.find(
+        (f) => String(f.chatbox_id) === String(incomingRoomId)
+      );
+
+      if (targetChatMeta?.isBlocked) {
+        return;
+      }
 
       if (
         (message?.senderEmail === userEmail || message?.senderEmail === "AI") &&
@@ -853,14 +887,18 @@ function ChatPageInner() {
           .catch(() => {});
       }
 
-      const targetChatMeta = friendsRef.current.find(
-        (f) => String(f.chatbox_id) === String(incomingRoomId)
-      );
+      let isDeepFocus = false;
+      try {
+        isDeepFocus = localStorage.getItem("chatterly_focus_status") === "deep_focus";
+      } catch {
+        // ignore storage errors
+      }
       if (
         message?.senderEmail &&
         message.senderEmail !== userEmail &&
         alertsEnabledRef.current &&
-        !targetChatMeta?.muted
+        !targetChatMeta?.muted &&
+        !isDeepFocus
       ) {
         playNotificationChime();
         if (
@@ -1540,13 +1578,50 @@ function ChatPageInner() {
         toast.error(data.message || "Action failed.");
         return;
       }
-      setFriends((prev) => prev.filter((f) => f.chatbox_id !== frnd.chatbox_id));
-      if (String(chatboxId) === String(frnd.chatbox_id)) {
-        setSelectedFriend(null);
-        setChatboxId(null);
-        setMessages([]);
+
+      if (action === "unfriend") {
+        setFriends((prev) => prev.filter((f) => f.chatbox_id !== frnd.chatbox_id));
+        if (String(chatboxId) === String(frnd.chatbox_id)) {
+          setSelectedFriend(null);
+          setChatboxId(null);
+          setMessages([]);
+        }
+        toast.success(`Unfriended ${frnd.name || frnd.email}.`);
+      } else if (action === "block") {
+        const patch = { blockedByMe: true, isBlocked: true };
+        setFriends((prev) =>
+          prev.map((f) =>
+            String(f.chatbox_id) === String(frnd.chatbox_id) ? { ...f, ...patch } : f
+          )
+        );
+        setSelectedFriend((prev) =>
+          prev && String(prev.chatbox_id) === String(frnd.chatbox_id)
+            ? { ...prev, ...patch }
+            : prev
+        );
+        if (String(chatboxId) === String(frnd.chatbox_id)) {
+          setShowStudyRoom(false);
+        }
+        toast.success(`Blocked ${frnd.name || frnd.email}.`);
+      } else if (action === "unblock") {
+        const blockedByOther = Boolean(data.blockedByOther);
+        const patch = {
+          blockedByMe: false,
+          blockedByOther,
+          isBlocked: blockedByOther,
+        };
+        setFriends((prev) =>
+          prev.map((f) =>
+            String(f.chatbox_id) === String(frnd.chatbox_id) ? { ...f, ...patch } : f
+          )
+        );
+        setSelectedFriend((prev) =>
+          prev && String(prev.chatbox_id) === String(frnd.chatbox_id)
+            ? { ...prev, ...patch }
+            : prev
+        );
+        toast.success(`Unblocked ${frnd.name || frnd.email}.`);
       }
-      toast.success(action === "block" ? `Blocked ${frnd.name || frnd.email}.` : `Unfriended ${frnd.name || frnd.email}.`);
     } catch {
       toast.error("Something went wrong.");
     } finally {
@@ -1782,6 +1857,24 @@ function ChatPageInner() {
             },
           });
         }
+      } else if (res.status === 403 && result.blocked) {
+        setMessages((prev) => prev.filter((m) => String(m._id) !== tempId));
+        const patch = {
+          isBlocked: true,
+          blockedByMe: Boolean(result.blockedByMe),
+          blockedByOther: Boolean(result.blockedByOther),
+        };
+        setFriends((prev) =>
+          prev.map((f) =>
+            String(f.chatbox_id) === String(targetRoomId) ? { ...f, ...patch } : f
+          )
+        );
+        setSelectedFriend((prev) =>
+          prev && String(prev.chatbox_id) === String(targetRoomId)
+            ? { ...prev, ...patch }
+            : prev
+        );
+        toast.error(result.error || "Cannot send messages to this user.");
       } else {
         setMessages((prev) =>
           prev.map((m) => (String(m._id) === tempId ? { ...m, failed: true } : m))
@@ -2209,45 +2302,104 @@ return (
       {/* ─── SIDEBAR ─── */}
       <div
         ref={sidebarRef}
-        style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
+        style={
+          isSidebarDesktop
+            ? {
+                width: `${sidebarWidth}px`,
+                transition: isResizingSidebar
+                  ? "none"
+                  : "width 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms ease",
+              }
+            : undefined
+        }
         className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
         } lg:translate-x-0`}
       >
         {/* Logo */}
-        <div className="px-4 py-4 border-b border-[#D6CFBF] flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center gap-2">
+        <div className={`py-4 border-b border-[#D6CFBF] flex items-center flex-shrink-0 ${sidebarCollapsed ? "px-2 justify-center" : "px-4 justify-between"}`}>
+          <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-md overflow-hidden border border-[#D6CFBF] flex-shrink-0">
               <img src="/chatterly_logo.png" alt="logo" className="w-full h-full object-cover" />
             </div>
-            <span className="serif text-[1.05rem] text-[#1C1F1A]">ChatterlyAI</span>
+            {!sidebarCollapsed && (
+              <span className="serif text-[1.05rem] text-[#1C1F1A] truncate">ChatterlyAI</span>
+            )}
           </div>
-          <button
-            onClick={() => setIsSidebarOpen(false)}
-            className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
-          >
-            <X size={15} />
-          </button>
+          <div className="flex items-center gap-1 flex-shrink-0">
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+              className="hidden lg:flex w-7 h-7 items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
+            <button
+              onClick={() => setIsSidebarOpen(false)}
+              className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
         {/* Nav */}
-        <nav className="px-3 py-3 space-y-0.5 flex-shrink-0">
-          <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
-          <Link href="/dashboard"  className="nav-item"><LayoutDashboard size={15} /> Dashboard</Link>
-          <Link href="/ask-doubt"  className="nav-item"><Lightbulb size={15} /> AI Chatbot</Link>
-          <Link href="/chat"       className="nav-item active"><MessageCircleMore size={15} /> Chat with Friends</Link>
+        <nav className={`py-3 space-y-0.5 flex-shrink-0 ${sidebarCollapsed ? "px-2" : "px-3"}`}>
+          {!sidebarCollapsed && (
+            <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
+          )}
+          <Link href="/dashboard" title="Dashboard" className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}>
+            <LayoutDashboard size={15} /> {!sidebarCollapsed && "Dashboard"}
+          </Link>
+          <Link href="/ask-doubt" title="AI Chatbot" className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}>
+            <Lightbulb size={15} /> {!sidebarCollapsed && "AI Chatbot"}
+          </Link>
+          <Link href="/chat" title="Chat with Friends" className={`nav-item active ${sidebarCollapsed ? "justify-center !px-0" : ""}`}>
+            <MessageCircleMore size={15} /> {!sidebarCollapsed && "Chat with Friends"}
+          </Link>
         </nav>
 
         {/* New friend */}
-        <div className="px-3 py-2 flex-shrink-0">
+        <div className={`py-2 flex-shrink-0 ${sidebarCollapsed ? "px-2" : "px-3"}`}>
           <div className="h-px bg-[#D6CFBF] mb-2" />
-          <button onClick={openAddFriendModal} className="new-friend-btn">
-            <UserPlus size={14} /> New Friend Chat
+          <button
+            onClick={openAddFriendModal}
+            title="New Friend Chat"
+            className={`new-friend-btn ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+          >
+            <UserPlus size={14} /> {!sidebarCollapsed && "New Friend Chat"}
           </button>
           <div className="h-px bg-[#D6CFBF] mt-2" />
         </div>
 
         {/* Friends list */}
+        {sidebarCollapsed ? (
+          <div className="flex-1 flex flex-col items-center py-2 gap-1.5 overflow-y-auto thin-scroll">
+            {friends
+              .filter((f) => !f.archived)
+              .slice(0, 8)
+              .map((frnd) => (
+                <button
+                  key={frnd.chatbox_id}
+                  type="button"
+                  onClick={() => handleFriendSelect(frnd)}
+                  title={frnd.name || frnd.email}
+                  className={`relative w-9 h-9 rounded-full flex items-center justify-center text-xs font-medium border cursor-pointer transition-colors ${
+                    selectedFriend?.chatbox_id === frnd.chatbox_id
+                      ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                      : "bg-[#F3EDE1] text-[#3A4A3A] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                  }`}
+                >
+                  {(frnd.name || frnd.email || "?").charAt(0).toUpperCase()}
+                  {frnd.unreadCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#B94040] border border-[#FDFAF5]" />
+                  )}
+                </button>
+              ))}
+          </div>
+        ) : (
         <div className="thin-scroll flex-1 overflow-y-auto px-3 py-1">
           {friendRequests.length > 0 && (
             <div className="mb-3 p-2 rounded-lg bg-[#F3EDE1] border border-[#D6CFBF] space-y-2">
@@ -2302,6 +2454,50 @@ return (
             </div>
           )}
 
+          {/* Quick Sidebar Filter & Smart Chips */}
+          <div className="mb-2.5 space-y-1.5">
+            <div className="relative">
+              <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#A09B92] pointer-events-none" />
+              <input
+                type="text"
+                value={sidebarSearch}
+                onChange={(e) => setSidebarSearch(e.target.value)}
+                placeholder="Filter friends or groups..."
+                className="w-full pl-7 pr-6 py-1.5 text-[11px] rounded-lg border border-[#D6CFBF] bg-[#F3EDE1]/65 text-[#1C1F1A] placeholder:text-[#A09B92] focus:outline-none focus:border-[#5C6B5C]"
+              />
+              {sidebarSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#A09B92] hover:text-[#1C1F1A] bg-transparent border-none cursor-pointer p-0"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1 flex-wrap">
+              {[
+                { id: "all", label: "All" },
+                { id: "unread", label: "Unread" },
+                { id: "groups", label: "Groups" },
+                { id: "pinned", label: "Pinned" },
+              ].map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setSidebarFilter(chip.id)}
+                  className={`text-[10px] px-2 py-0.5 rounded-full border cursor-pointer transition ${
+                    sidebarFilter === chip.id
+                      ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                      : "bg-transparent text-[#7A7568] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex items-center justify-between px-2 mb-2">
             <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0]">
               {showArchived ? "Archived" : "Chats"}
@@ -2320,15 +2516,33 @@ return (
           </div>
 
           <AnimatePresence>
-            {friends.filter((f) => Boolean(f.archived) === showArchived).length === 0 && (
-              <p className="text-xs text-[#C4BDB0] px-2 py-1">
-                {showArchived ? "No archived chats" : "No previous chats"}
-              </p>
-            )}
+            {(() => {
+              const q = sidebarSearch.trim().toLowerCase();
+              const filteredFriends = friends.filter((f) => {
+                if (Boolean(f.archived) !== showArchived) return false;
+                if (sidebarFilter === "unread" && !(f.unreadCount > 0)) return false;
+                if (sidebarFilter === "groups" && !f.isGroup) return false;
+                if (sidebarFilter === "pinned" && !f.pinned) return false;
+                if (q) {
+                  const hay = `${f.name || ""} ${f.email || ""}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
+              });
 
-            {friends
-              .filter((f) => Boolean(f.archived) === showArchived)
-              .map((frnd) => (
+              if (filteredFriends.length === 0) {
+                return (
+                  <p className="text-xs text-[#C4BDB0] px-2 py-1">
+                    {q || sidebarFilter !== "all"
+                      ? "No matching chats"
+                      : showArchived
+                      ? "No archived chats"
+                      : "No previous chats"}
+                  </p>
+                );
+              }
+
+              return filteredFriends.map((frnd) => (
               <div key={frnd.chatbox_id} className="relative group mb-0.5">
 
                 {editingFriendId === frnd.chatbox_id ? (
@@ -2368,8 +2582,14 @@ return (
                           ? frnd.name.length > 14 ? frnd.name.slice(0, 14) + "…" : frnd.name
                           : frnd.email}
                       </span>
-                      {!frnd.isGroup && onlineMap[frnd.email] && (
-                        <span className="w-1.5 h-1.5 bg-[#4CAF6A] rounded-full flex-shrink-0" />
+                      {frnd.isBlocked ? (
+                        <span className="px-1.5 py-0.5 rounded bg-[#FCEAEA] text-[#B94040] text-[9px] font-medium flex-shrink-0">
+                          Blocked
+                        </span>
+                      ) : (
+                        !frnd.isGroup && onlineMap[frnd.email] && (
+                          <span className="w-1.5 h-1.5 bg-[#4CAF6A] rounded-full flex-shrink-0" />
+                        )
                       )}
                       {frnd.unreadCount > 0 && (
                         <span className="ml-auto px-1.5 py-0.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-[10px] font-semibold leading-none">
@@ -2430,26 +2650,35 @@ return (
                           <button onClick={() => handleUnfriendOrBlock(frnd, "unfriend")} className="ctx-btn">
                             <UserMinus size={13} /> Unfriend
                           </button>
-                          <button onClick={() => handleUnfriendOrBlock(frnd, "block")} className="ctx-btn danger">
-                            <Ban size={13} /> Block user
-                          </button>
+                          {frnd.blockedByMe ? (
+                            <button onClick={() => handleUnfriendOrBlock(frnd, "unblock")} className="ctx-btn">
+                              <Ban size={13} /> Unblock user
+                            </button>
+                          ) : (
+                            <button onClick={() => handleUnfriendOrBlock(frnd, "block")} className="ctx-btn danger">
+                              <Ban size={13} /> Block user
+                            </button>
+                          )}
                         </>
                       )}
                     </motion.div>
                   )}
                 </AnimatePresence>
               </div>
-            ))}
+            ));
+            })()}
           </AnimatePresence>
         </div>
+        )}
 
-        {/* Logout */}
-        <div className="px-3 pb-4 pt-2 border-t border-[#D6CFBF] flex-shrink-0">
-          <button onClick={handleLogout} className="logout-btn">
-            <LogOut size={15} /> Logout
-          </button>
-        </div>
-        {isSidebarDesktop && (
+        {/* Focus Timer + Study Deck + Status & Logout Footer */}
+        <SidebarProductivityFooter
+          user={{}}
+          userEmail={userEmail}
+          collapsed={sidebarCollapsed}
+          onLogout={handleLogout}
+        />
+        {isSidebarDesktop && !sidebarCollapsed && (
           <ResizeHandle
             side="right"
             active={isResizingSidebar}
@@ -2462,7 +2691,16 @@ return (
 
       {/* ─── MAIN ─── */}
       <div
-        style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+        style={
+          isSidebarDesktop
+            ? {
+                marginLeft: `${sidebarWidth}px`,
+                transition: isResizingSidebar
+                  ? "none"
+                  : "margin-left 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }
+            : undefined
+        }
         className="flex flex-col flex-1 min-h-0 overflow-hidden lg:ml-60"
       >
 
@@ -2508,19 +2746,21 @@ return (
                   <Users size={13} className="text-[#5C6B5C]" />
                   <span className="hidden md:inline">Members</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowStudyRoom((s) => !s)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${
-                    showStudyRoom
-                      ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
-                      : "bg-[#FDFAF5] border-[#D6CFBF] text-[#4A4540] hover:bg-[#EDE7DA]"
-                  }`}
-                  title="Open Collaborative Whiteboard, Code Pad & Tasks"
-                >
-                  <LayoutPanelLeft size={13} />
-                  <span className="hidden md:inline">Study Room</span>
-                </button>
+                {!selectedFriend.isBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => setShowStudyRoom((s) => !s)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${
+                      showStudyRoom
+                        ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                        : "bg-[#FDFAF5] border-[#D6CFBF] text-[#4A4540] hover:bg-[#EDE7DA]"
+                    }`}
+                    title="Open Collaborative Whiteboard, Code Pad & Tasks"
+                  >
+                    <LayoutPanelLeft size={13} />
+                    <span className="hidden md:inline">Study Room</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fetchChatCatchup(chatboxId, 20)}
@@ -3076,6 +3316,28 @@ return (
             {/* ─── INPUT BAR ─── */}
             <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-20">
               <div className="max-w-4xl mx-auto">
+                {selectedFriend?.isBlocked ? (
+                  <div className="rounded-2xl border border-[#D6CFBF] bg-[#FDFAF5] px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-center gap-2 text-[#7A7568]">
+                      <Ban size={15} className="text-[#B94040] flex-shrink-0" />
+                      <span>
+                        {selectedFriend.blockedByMe
+                          ? `You blocked ${selectedFriend.name || selectedFriend.email}. Unblock to resume sending messages.`
+                          : "You cannot send messages to this conversation."}
+                      </span>
+                    </div>
+                    {selectedFriend.blockedByMe && (
+                      <button
+                        type="button"
+                        onClick={() => handleUnfriendOrBlock(selectedFriend, "unblock")}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#3A4A3A] hover:bg-[#1C1F1A] text-[#FDFAF5] text-xs font-medium border-none cursor-pointer transition-colors flex-shrink-0"
+                      >
+                        Unblock
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                <>
                 {replyingTo && (
                   <div className="mb-2 px-3 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
                     <div className="flex-1 min-w-0 overflow-hidden">
@@ -3113,28 +3375,7 @@ return (
                     ))}
                   </div>
                 )}
-                <div className="flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInput((prev) => (prev.startsWith("@ai ") ? prev : `@ai ${prev}`));
-                      inputRef.current?.focus();
-                    }}
-                    title="Ask @AI in this chat"
-                    className="px-2.5 py-2 rounded-lg border border-[#D6CFBF] bg-[#FDFAF5] hover:bg-[#EDE7DA] text-[#3A4A3A] text-xs font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
-                  >
-                    <Sparkles size={13} /> @AI
-                  </button>
-                  {chatboxId && (
-                    <button
-                      type="button"
-                      onClick={() => setShowPollModal(true)}
-                      title="Create a poll"
-                      className="px-2.5 py-2 rounded-lg border border-[#D6CFBF] bg-[#FDFAF5] hover:bg-[#EDE7DA] text-[#3A4A3A] text-xs font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
-                    >
-                      <BarChart2 size={13} />
-                    </button>
-                  )}
+                <div className="rounded-2xl border border-[#D6CFBF] bg-[#FDFAF5] shadow-[0_2px_14px_rgba(28,31,26,0.06)] focus-within:border-[#5C6B5C] focus-within:shadow-[0_0_0_3px_rgba(92,107,92,0.12)] transition-all">
                   <textarea
                     ref={inputRef}
                     value={input}
@@ -3144,25 +3385,72 @@ return (
                     }}
                     onInput={(e) => {
                       e.target.style.height = "auto";
-                      e.target.style.height = `${e.target.scrollHeight}px`;
+                      e.target.style.height = `${Math.min(180, e.target.scrollHeight)}px`;
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         sendMessage();
-                        const el = inputRef.current;
-                        el.style.height = "auto";
+                        if (inputRef.current) inputRef.current.style.height = "auto";
                       }
                     }}
                     placeholder="Type a message… or @ai to ask ChatterlyAI"
                     rows={1}
-                    className="chat-input flex-1 px-4 py-2.5 min-h-[3rem] max-h-[12rem]"
+                    className="w-full resize-none bg-transparent border-0 outline-none px-4 pt-3 pb-1.5 text-[0.9rem] text-[#1C1F1A] placeholder:text-[#A09B92] min-h-[44px] max-h-[180px] leading-relaxed"
                   />
 
-                {/* Mic */}
-                <button type="button" onClick={toggleListening} className={`mic-btn flex-shrink-0 ${listening ? "listening" : ""}`}>
-                  {listening ? <MicOff size={16} /> : <Mic size={16} />}
-                </button>
+                  <div className="px-2.5 pb-2.5 pt-1 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInput((prev) => (prev.startsWith("@ai ") ? prev : `@ai ${prev}`));
+                          inputRef.current?.focus();
+                        }}
+                        title="Ask @AI in this chat"
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-[#E8E2D6] bg-[#F3EDE1]/70 hover:bg-[#EDE7DA] text-[#3A4A3A] text-[11px] font-medium cursor-pointer transition-colors"
+                      >
+                        <Sparkles size={12} /> @AI
+                      </button>
+                      {chatboxId && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPollModal(true)}
+                          title="Create a poll"
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-[#E8E2D6] bg-[#F3EDE1]/70 hover:bg-[#EDE7DA] text-[#3A4A3A] text-[11px] font-medium cursor-pointer transition-colors"
+                        >
+                          <BarChart2 size={12} />
+                          <span className="hidden sm:inline">Poll</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={toggleListening}
+                        title={listening ? "Stop voice input" : "Voice input"}
+                        className={`w-8 h-8 rounded-full flex items-center justify-center border-none cursor-pointer transition-colors ${
+                          listening
+                            ? "bg-[#B94040] text-[#FDFAF5]"
+                            : "bg-[#F3EDE1] text-[#7A7568] hover:bg-[#EDE7DA]"
+                        }`}
+                      >
+                        {listening ? <MicOff size={15} /> : <Mic size={15} />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={sendMessage}
+                        disabled={!input.trim()}
+                        title="Send message"
+                        className="w-8 h-8 rounded-full bg-[#3A4A3A] hover:bg-[#1C1F1A] text-[#FDFAF5] border-none cursor-pointer flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Send size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
                 {/* Listening modal */}
                 {listening && (
@@ -3187,17 +3475,8 @@ return (
                     </div>
                   </div>
                 )}
-
-                {/* Send */}
-                <button
-                  type="button"
-                  onClick={sendMessage}
-                  disabled={!input.trim()}
-                  className="send-btn flex-shrink-0"
-                >
-                  <Send size={16} />
-                </button>
-                </div>
+                </>
+                )}
               </div>
             </div>
           </div>

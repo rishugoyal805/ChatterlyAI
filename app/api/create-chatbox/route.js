@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser } from "@/lib/auth";
+import { findUserByEmail } from "@/lib/validation";
+import { isEitherBlocked } from "@/lib/block-utils";
 
 export async function POST(req) {
   try {
@@ -40,6 +42,14 @@ export async function POST(req) {
       return NextResponse.json(
         { success: false, message: "Friend not found." },
         { status: 404 }
+      );
+    }
+
+    const me = await findUserByEmail(db, effectiveUserEmail);
+    if (isEitherBlocked(me, friend).eitherBlocked) {
+      return NextResponse.json(
+        { success: false, message: "Unable to create chat with this user." },
+        { status: 403 }
       );
     }
 
@@ -98,10 +108,6 @@ export async function POST(req) {
       name: friendName || "",
       lastModified: new Date(),
     };
-
-    const me = await db
-      .collection("users")
-      .findOne({ email: effectiveUserEmail });
 
     const friendEntryForFriend = {
       chatbox_id: insertedId,

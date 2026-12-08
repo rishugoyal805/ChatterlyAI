@@ -98,6 +98,10 @@ export default function StudyToolsModal({
             : "These cards are already in your Study Deck."
         );
         await loadDueCards();
+        try {
+          sessionStorage.removeItem("chatterly_deck_due_cache");
+          window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
+        } catch {}
       } else {
         toast.error(data.message || "Could not save deck.");
       }
@@ -122,6 +126,10 @@ export default function StudyToolsModal({
         setDueCards(remaining);
         setReviewIdx(0);
         setReviewFlipped(false);
+        try {
+          sessionStorage.removeItem("chatterly_deck_due_cache");
+          window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
+        } catch {}
       }
     } catch {
       toast.error("Could not save review grade.");

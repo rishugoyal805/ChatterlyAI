@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
+import { checkDirectChatBlockState } from "@/lib/block-utils";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -39,6 +40,25 @@ export async function POST(req) {
 
     if (!isParticipant(chatbox, authUser.email)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const blockState = await checkDirectChatBlockState(
+      db,
+      chatbox,
+      authUser.email
+    );
+    if (blockState.isBlocked) {
+      return NextResponse.json(
+        {
+          error: blockState.blockedByMe
+            ? "You have blocked this user. Unblock to send messages."
+            : "You cannot send messages to this user.",
+          blocked: true,
+          blockedByMe: blockState.blockedByMe,
+          blockedByOther: blockState.blockedByOther,
+        },
+        { status: 403 }
+      );
     }
 
     const message = {

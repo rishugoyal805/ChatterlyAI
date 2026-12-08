@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
+import { isEitherBlocked } from "@/lib/block-utils";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -53,6 +54,13 @@ export async function POST(req) {
       return NextResponse.json(
         { message: "User or friend not found" },
         { status: 404 }
+      );
+    }
+
+    if (isEitherBlocked(me, friend).eitherBlocked) {
+      return NextResponse.json(
+        { message: "Cannot add blocked user to chat." },
+        { status: 403 }
       );
     }
 

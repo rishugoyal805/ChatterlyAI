@@ -23,6 +23,8 @@ import {
   Trash2,
   Copy,
   Tag,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -34,11 +36,8 @@ import ThemeToggle from "@/components/ThemeToggle";
 import ActivityChart from "@/components/dashboard/ActivityChart";
 import StudyMasteryPanel from "@/components/dashboard/StudyMasteryPanel";
 import ResizeHandle from "@/components/ResizeHandle";
-import { useResizablePane } from "@/hooks/useResizablePane";
-import {
-  SIDEBAR_DEFAULT_WIDTH,
-  getSidebarWidthBounds,
-} from "@/lib/pane-limits";
+import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
+import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import { copyToClipboard } from "@/lib/clipboard";
 
 export default function Dashboard() {
@@ -54,18 +53,14 @@ export default function Dashboard() {
   const [isSearchingMessages, setIsSearchingMessages] = useState(false);
   const sidebarRef = useRef(null);
   const {
-    width: sidebarWidth,
+    sidebarWidth,
+    collapsed: sidebarCollapsed,
     isDesktop: isSidebarDesktop,
     isDragging: isResizingSidebar,
+    toggleCollapsed: toggleSidebarCollapsed,
     handleResizeStart: handleSidebarResizeStart,
     handleResetWidth: handleResetSidebarWidth,
-  } = useResizablePane({
-    storageKey: "chatterly_sidebar_width",
-    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
-    minBreakpoint: 1024,
-    direction: "left",
-    getBounds: getSidebarWidthBounds,
-  });
+  } = useSidebarLayout();
   useEffect(() => {
     const fetchSessionAndAuth = async () => {
       const session = await getSession();
@@ -349,52 +344,88 @@ return (
         {/* ─── SIDEBAR ─── */}
         <div
           ref={sidebarRef}
-          style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
+          style={
+            isSidebarDesktop
+              ? {
+                  width: `${sidebarWidth}px`,
+                  transition: isResizingSidebar
+                    ? "none"
+                    : "width 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms ease",
+                }
+              : undefined
+          }
           className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
             isSidebarOpen ? "translate-x-0" : "-translate-x-full"
           } lg:translate-x-0`}
         >
           {/* Logo */}
-          <div className="px-4 py-4 border-b border-[#D6CFBF] flex items-center justify-between">
-            <div className="flex items-center gap-2">
+          <div className={`py-4 border-b border-[#D6CFBF] flex items-center ${sidebarCollapsed ? "px-2 justify-center" : "px-4 justify-between"}`}>
+            <div className="flex items-center gap-2 min-w-0">
               <div className="w-7 h-7 rounded-md overflow-hidden border border-[#D6CFBF] flex-shrink-0">
                 <img src="/chatterly_logo.png" alt="logo" className="w-full h-full object-cover" />
               </div>
-              <span className="serif text-[1.05rem] text-[#1C1F1A]">ChatterlyAI</span>
+              {!sidebarCollapsed && (
+                <span className="serif text-[1.05rem] text-[#1C1F1A] truncate">ChatterlyAI</span>
+              )}
             </div>
-            <button
-              onClick={() => setIsSidebarOpen(false)}
-              className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
-            >
-              <X size={15} />
-            </button>
+            <div className="flex items-center gap-1 flex-shrink-0">
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+                aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+                className="hidden lg:flex w-7 h-7 items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+              >
+                {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+              </button>
+              <button
+                onClick={() => setIsSidebarOpen(false)}
+                className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+              >
+                <X size={15} />
+              </button>
+            </div>
           </div>
 
           {/* Nav */}
-          <nav className="flex-1 px-3 py-4 space-y-0.5">
-            <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
-            <Link href="/dashboard" className={`nav-item ${true ? "active" : ""}`}>
+          <nav className={`flex-1 py-4 space-y-0.5 ${sidebarCollapsed ? "px-2" : "px-3"}`}>
+            {!sidebarCollapsed && (
+              <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
+            )}
+            <Link
+              href="/dashboard"
+              title="Dashboard"
+              className={`nav-item active ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+            >
               <LayoutDashboard size={15} />
-              Dashboard
+              {!sidebarCollapsed && "Dashboard"}
             </Link>
-            <Link href="/ask-doubt" className="nav-item">
+            <Link
+              href="/ask-doubt"
+              title="AI Chatbot"
+              className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+            >
               <Lightbulb size={15} />
-              AI Chatbot
+              {!sidebarCollapsed && "AI Chatbot"}
             </Link>
-            <Link href="/chat" className="nav-item">
+            <Link
+              href="/chat"
+              title="Chat with Friends"
+              className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+            >
               <MessageCircleMore size={15} />
-              Chat with Friends
+              {!sidebarCollapsed && "Chat with Friends"}
             </Link>
           </nav>
 
-          {/* Logout */}
-          <div className="px-3 pb-5 border-t border-[#D6CFBF] pt-3">
-            <button onClick={handleLogout} className="logout-btn">
-              <LogOut size={15} />
-              Logout
-            </button>
-          </div>
-          {isSidebarDesktop && (
+          {/* Focus Timer + Study Deck + Status & Logout Footer */}
+          <SidebarProductivityFooter
+            user={user}
+            userEmail={userEmail}
+            collapsed={sidebarCollapsed}
+            onLogout={handleLogout}
+          />
+          {isSidebarDesktop && !sidebarCollapsed && (
             <ResizeHandle
               side="right"
               active={isResizingSidebar}
@@ -407,7 +438,16 @@ return (
 
         {/* ─── MAIN ─── */}
         <div
-          style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+          style={
+            isSidebarDesktop
+              ? {
+                  marginLeft: `${sidebarWidth}px`,
+                  transition: isResizingSidebar
+                    ? "none"
+                    : "margin-left 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+                }
+              : undefined
+          }
           className="lg:ml-60 flex flex-col min-h-screen"
         >
 

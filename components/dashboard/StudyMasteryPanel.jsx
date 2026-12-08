@@ -51,6 +51,10 @@ export default function StudyMasteryPanel() {
       if (res.ok) {
         setFlipped(false);
         await loadData();
+        try {
+          sessionStorage.removeItem("chatterly_deck_due_cache");
+          window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
+        } catch {}
       }
     } catch {
       toast.error("Could not grade flashcard.");
@@ -65,6 +69,10 @@ export default function StudyMasteryPanel() {
       if (res.ok) {
         setFlipped(false);
         await loadData();
+        try {
+          sessionStorage.removeItem("chatterly_deck_due_cache");
+          window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
+        } catch {}
       }
     } catch {
       toast.error("Could not remove card.");

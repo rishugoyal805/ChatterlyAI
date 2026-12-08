@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isValidObjectId } from "@/lib/auth";
 import { findUserByEmail } from "@/lib/validation";
+import { isEitherBlocked } from "@/lib/block-utils";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -88,6 +89,19 @@ export async function POST(req) {
       return NextResponse.json({ success: true, status: "declined" });
     }
 
+    const senderDoc = await findUserByEmail(db, friendReq.fromEmail);
+    const receiverDoc = await findUserByEmail(db, friendReq.toEmail);
+
+    if (isEitherBlocked(senderDoc, receiverDoc).eitherBlocked) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Cannot accept friend request because one user has blocked the other.",
+        },
+        { status: 403 }
+      );
+    }
+
     // Accept: create 1:1 chatbox if it doesn't already exist
     let chatbox = await db.collection("chatboxes").findOne({
       participants: { $all: [friendReq.fromEmail, friendReq.toEmail], $size: 2 },
@@ -110,9 +124,6 @@ export async function POST(req) {
 
     const chatboxId = chatbox._id;
     const now = new Date();
-
-    const senderDoc = await findUserByEmail(db, friendReq.fromEmail);
-    const receiverDoc = await findUserByEmail(db, friendReq.toEmail);
 
     const hasChatbox = (userDoc) =>
       Array.isArray(userDoc?.frnd_arr) &&

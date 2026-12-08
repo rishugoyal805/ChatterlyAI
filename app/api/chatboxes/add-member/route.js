@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
 import { findUserByEmail, isValidEmail, normalizeEmail } from "@/lib/validation";
+import { isEitherBlocked } from "@/lib/block-utils";
 import { ObjectId } from "mongodb";
 
 export async function POST(req) {
@@ -54,6 +55,14 @@ export async function POST(req) {
       return NextResponse.json(
         { success: false, message: "No user found with that email" },
         { status: 404 }
+      );
+    }
+
+    const callerDoc = await findUserByEmail(db, authUser.email);
+    if (isEitherBlocked(callerDoc, targetUser).eitherBlocked) {
+      return NextResponse.json(
+        { success: false, message: "Cannot add this user to the group due to block settings." },
+        { status: 403 }
       );
     }
 

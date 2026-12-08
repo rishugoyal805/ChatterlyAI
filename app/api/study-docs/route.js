@@ -14,9 +14,35 @@ export async function GET(req) {
     }
 
     const { searchParams } = new URL(req.url);
+    const scope = searchParams.get("scope");
     const convoId = searchParams.get("convoId");
     const fileName = searchParams.get("fileName");
     const pageParam = searchParams.get("page");
+
+    if (scope === "all") {
+      const allDocs = await db
+        .collection("study_docs")
+        .find({ userEmail: user.email })
+        .sort({ createdAt: -1 })
+        .limit(40)
+        .toArray();
+      const seenNames = new Set();
+      const uniqueDocs = [];
+      for (const d of allDocs) {
+        if (!seenNames.has(d.fileName)) {
+          seenNames.add(d.fileName);
+          uniqueDocs.push({
+            id: d._id.toString(),
+            convoId: d.convoId,
+            fileName: d.fileName,
+            pageCount: d.pageCount,
+            createdAt: d.createdAt,
+          });
+        }
+        if (uniqueDocs.length >= 15) break;
+      }
+      return NextResponse.json({ success: true, docs: uniqueDocs });
+    }
 
     if (!isValidObjectId(convoId)) {
       return NextResponse.json({ message: "Invalid convoId" }, { status: 400 });
@@ -80,17 +106,9 @@ export async function POST(req) {
       );
     }
 
-    const { convoId, fileName, pages } = await req.json();
-    if (
-      !isValidObjectId(convoId) ||
-      !fileName ||
-      !Array.isArray(pages) ||
-      pages.length === 0
-    ) {
-      return NextResponse.json(
-        { message: "Invalid document payload or empty pages." },
-        { status: 400 }
-      );
+    const { convoId, fileName, pages, reuseDocId } = await req.json();
+    if (!isValidObjectId(convoId)) {
+      return NextResponse.json({ message: "Invalid convoId." }, { status: 400 });
     }
 
     const chat = await db
@@ -104,6 +122,72 @@ export async function POST(req) {
     if (existingCount >= 5) {
       return NextResponse.json(
         { message: "Maximum 5 study documents per conversation (remove one first)." },
+        { status: 400 }
+      );
+    }
+
+    if (reuseDocId && isValidObjectId(String(reuseDocId))) {
+      const sourceDoc = await db.collection("study_docs").findOne({
+        _id: new ObjectId(String(reuseDocId)),
+        userEmail: user.email,
+      });
+      if (!sourceDoc) {
+        return NextResponse.json({ message: "Source document not found." }, { status: 404 });
+      }
+      const alreadyLinked = await db.collection("study_docs").findOne({
+        convoId,
+        fileName: sourceDoc.fileName,
+      });
+      if (alreadyLinked) {
+        return NextResponse.json({
+          success: true,
+          alreadyAttached: true,
+          doc: {
+            id: alreadyLinked._id.toString(),
+            fileName: alreadyLinked.fileName,
+            pageCount: alreadyLinked.pageCount,
+          },
+        });
+      }
+      const sourceChunks = await db
+        .collection("study_doc_chunks")
+        .find({ docId: sourceDoc._id })
+        .sort({ pageNumber: 1 })
+        .toArray();
+      const newDocRes = await db.collection("study_docs").insertOne({
+        convoId,
+        userEmail: user.email,
+        fileName: sourceDoc.fileName,
+        pageCount: sourceDoc.pageCount,
+        createdAt: new Date(),
+      });
+      if (sourceChunks.length > 0) {
+        await db.collection("study_doc_chunks").insertMany(
+          sourceChunks.map((c) => ({
+            docId: newDocRes.insertedId,
+            convoId,
+            userEmail: user.email,
+            fileName: c.fileName,
+            pageNumber: c.pageNumber,
+            text: c.text,
+            tokens: c.tokens || tokenizeForRag(c.text).slice(0, 400),
+            createdAt: new Date(),
+          }))
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        doc: {
+          id: newDocRes.insertedId.toString(),
+          fileName: sourceDoc.fileName,
+          pageCount: sourceDoc.pageCount,
+        },
+      });
+    }
+
+    if (!fileName || !Array.isArray(pages) || pages.length === 0) {
+      return NextResponse.json(
+        { message: "Invalid document payload or empty pages." },
         { status: 400 }
       );
     }

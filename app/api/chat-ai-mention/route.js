@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedUser, isParticipant, isValidObjectId } from "@/lib/auth";
+import { checkDirectChatBlockState } from "@/lib/block-utils";
 import { checkRateLimit } from "@/lib/rate-limit";
 import {
   buildConversationHistory,
@@ -62,6 +63,18 @@ export async function POST(req) {
 
     if (!isParticipant(chatbox, authUser.email)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const blockState = await checkDirectChatBlockState(db, chatbox, authUser.email);
+    if (blockState.isBlocked) {
+      return NextResponse.json(
+        {
+          error: blockState.blockedByMe
+            ? "You have blocked this user. Unblock to use @AI here."
+            : "You cannot send @AI messages to this conversation.",
+        },
+        { status: 403 }
+      );
     }
 
     const agenticUrl = getAgenticBackendUrl();

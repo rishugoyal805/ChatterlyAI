@@ -22,13 +22,19 @@ export default function ResizeHandle({
       onMouseDown={onMouseDown}
       onTouchStart={onTouchStart}
       onDoubleClick={onDoubleClick}
-      className={`hidden md:block absolute top-0 bottom-0 ${
+      className={`group hidden md:flex items-center justify-center absolute top-0 bottom-0 ${
         side === "right" ? "right-0" : "left-0"
-      } w-1.5 cursor-col-resize z-30 transition-colors ${
+      } w-1.5 cursor-col-resize z-30 transition-colors duration-150 ${
         active
           ? "bg-[#5C6B5C]"
           : "bg-transparent hover:bg-[#7A8F6F]/60"
       }`}
-    />
+    >
+      <span
+        className={`w-0.5 h-8 rounded-full bg-[#FDFAF5]/80 transition-opacity duration-150 ${
+          active ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+        }`}
+      />
+    </div>
   );
 }

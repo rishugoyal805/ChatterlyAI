@@ -21,6 +21,8 @@ import {
   ShieldCheck,
   ShieldAlert,
   LogOut as SignOutIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -29,11 +31,8 @@ import { getSession } from "next-auth/react";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
 import ThemeToggle from "@/components/ThemeToggle";
 import ResizeHandle from "@/components/ResizeHandle";
-import { useResizablePane } from "@/hooks/useResizablePane";
-import {
-  SIDEBAR_DEFAULT_WIDTH,
-  getSidebarWidthBounds,
-} from "@/lib/pane-limits";
+import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
+import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 
 // Reusable password rule component
 const PasswordCheck = ({ label, valid }) => (
@@ -75,18 +74,14 @@ export default function ProfilePage() {
   const [devVerifyLink, setDevVerifyLink] = useState("");
   const [revokingSessions, setRevokingSessions] = useState(false);
   const {
-    width: sidebarWidth,
+    sidebarWidth,
+    collapsed: sidebarCollapsed,
     isDesktop: isSidebarDesktop,
     isDragging: isResizingSidebar,
+    toggleCollapsed: toggleSidebarCollapsed,
     handleResizeStart: handleSidebarResizeStart,
     handleResetWidth: handleResetSidebarWidth,
-  } = useResizablePane({
-    storageKey: "chatterly_sidebar_width",
-    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
-    minBreakpoint: 1024,
-    direction: "left",
-    getBounds: getSidebarWidthBounds,
-  });
+  } = useSidebarLayout();
 
   const fetchSecurityInfo = async () => {
     try {
@@ -195,7 +190,12 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setBlockedUsers((prev) => prev.filter((e) => e !== targetEmail));
-        setSuccess(`Unblocked ${targetEmail}.`);
+        setSuccess(`Unblocked ${targetEmail}. Their chat is restored in Chat with Friends.`);
+        try {
+          sessionStorage.setItem("chatterly_friends_dirty", "1");
+        } catch {
+          // ignore storage errors
+        }
       }
     } catch {
       setError("Failed to unblock user.");
@@ -399,34 +399,65 @@ return (
 
       {/* ─── SIDEBAR ─── */}
       <div
-        style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
+        style={
+          isSidebarDesktop
+            ? {
+                width: `${sidebarWidth}px`,
+                transition: isResizingSidebar
+                  ? "none"
+                  : "width 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms ease",
+              }
+            : undefined
+        }
         className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
         } lg:translate-x-0`}
       >
         {/* Logo */}
-        <div className="px-4 py-4 border-b border-[#D6CFBF] flex items-center gap-2 flex-shrink-0">
-          <div className="w-7 h-7 rounded-md overflow-hidden border border-[#D6CFBF] flex-shrink-0">
-            <img src="/chatterly_logo.png" alt="logo" className="w-full h-full object-cover" />
+        <div className={`py-4 border-b border-[#D6CFBF] flex items-center flex-shrink-0 ${sidebarCollapsed ? "px-2 justify-center" : "px-4 justify-between"}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-md overflow-hidden border border-[#D6CFBF] flex-shrink-0">
+              <img src="/chatterly_logo.png" alt="logo" className="w-full h-full object-cover" />
+            </div>
+            {!sidebarCollapsed && (
+              <span className="serif text-[1.05rem] text-[#1C1F1A] truncate">ChatterlyAI</span>
+            )}
           </div>
-          <span className="serif text-[1.05rem] text-[#1C1F1A]">ChatterlyAI</span>
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+            className="hidden lg:flex w-7 h-7 items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </button>
         </div>
 
         {/* Nav */}
-        <nav className="px-3 py-4 space-y-0.5 flex-1">
-          <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
-          <Link href="/dashboard"  className="nav-item"><LayoutDashboard size={15} /> Dashboard</Link>
-          <Link href="/ask-doubt"  className="nav-item"><Lightbulb size={15} /> AI Chatbot</Link>
-          <Link href="/chat"       className="nav-item"><MessageCircleMore size={15} /> Chat with Friends</Link>
+        <nav className={`py-4 space-y-0.5 flex-1 ${sidebarCollapsed ? "px-2" : "px-3"}`}>
+          {!sidebarCollapsed && (
+            <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
+          )}
+          <Link href="/dashboard" title="Dashboard" className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}>
+            <LayoutDashboard size={15} /> {!sidebarCollapsed && "Dashboard"}
+          </Link>
+          <Link href="/ask-doubt" title="AI Chatbot" className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}>
+            <Lightbulb size={15} /> {!sidebarCollapsed && "AI Chatbot"}
+          </Link>
+          <Link href="/chat" title="Chat with Friends" className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}>
+            <MessageCircleMore size={15} /> {!sidebarCollapsed && "Chat with Friends"}
+          </Link>
         </nav>
 
-        {/* Logout */}
-        <div className="px-3 pb-4 pt-2 border-t border-[#D6CFBF] flex-shrink-0">
-          <button onClick={handleLogout} className="logout-btn">
-            <LogOut size={15} /> Logout
-          </button>
-        </div>
-        {isSidebarDesktop && (
+        {/* Focus Timer + Study Deck + Status & Logout Footer */}
+        <SidebarProductivityFooter
+          user={user}
+          userEmail={formData.email}
+          collapsed={sidebarCollapsed}
+          onLogout={handleLogout}
+        />
+        {isSidebarDesktop && !sidebarCollapsed && (
           <ResizeHandle
             side="right"
             active={isResizingSidebar}
@@ -439,7 +470,16 @@ return (
 
       {/* ─── MAIN ─── */}
       <div
-        style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+        style={
+          isSidebarDesktop
+            ? {
+                marginLeft: `${sidebarWidth}px`,
+                transition: isResizingSidebar
+                  ? "none"
+                  : "margin-left 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }
+            : undefined
+        }
         className="lg:ml-60 flex flex-col flex-1"
       >
 
@@ -718,7 +758,7 @@ return (
               <Ban size={15} className="text-[#B94040]" /> Blocked Users ({blockedUsers.length})
             </h2>
             <p className="text-xs text-[#7A7568] mb-4">
-              Blocked users cannot send you friend requests until unblocked.
+              Blocked users cannot message you, send friend requests, or add you to groups. Unblocking restores their chat in Chat with Friends.
             </p>
             {blockedUsers.length === 0 ? (
               <p className="text-xs text-[#A09B92]">No blocked users.</p>
@@ -733,7 +773,7 @@ return (
                     <button
                       type="button"
                       onClick={() => handleUnblock(email)}
-                      className="px-2.5 py-1 rounded-md bg-[#3A4A3A] text-[#FDFAF5] text-xs border-none cursor-pointer"
+                      className="px-2.5 py-1 rounded-md bg-[#3A4A3A] hover:bg-[#1C1F1A] text-[#FDFAF5] text-xs border-none cursor-pointer transition-colors"
                     >
                       Unblock
                     </button>

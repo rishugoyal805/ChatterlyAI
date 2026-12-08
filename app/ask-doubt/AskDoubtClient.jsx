@@ -39,6 +39,12 @@ import {
   FileText,
   Swords,
   Award,
+  PanelLeftClose,
+  PanelLeftOpen,
+  FolderOpen,
+  SlidersHorizontal,
+  Bot,
+  Check,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
@@ -72,12 +78,9 @@ import { useSearchParams } from "next/navigation";
 import React from "react";
 import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
-import { useResizablePane } from "@/hooks/useResizablePane";
-import {
-  SIDEBAR_DEFAULT_WIDTH,
-  getSidebarWidthBounds,
-} from "@/lib/pane-limits";
+import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import ResizeHandle from "@/components/ResizeHandle";
+import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
 import {
@@ -140,19 +143,34 @@ export default function AskDoubtClient() {
   const inChatSearchInputRef = useRef(null);
   const studyDocInputRef = useRef(null);
   const aiAbortRef = useRef(null);
+  const [sidebarSearch, setSidebarSearch] = useState("");
+  const [sidebarFilter, setSidebarFilter] = useState("all"); // "all" | "pinned" | "tagged"
+  const [showVault, setShowVault] = useState(false);
+  const [vaultDocs, setVaultDocs] = useState([]);
+  const [loadingVault, setLoadingVault] = useState(false);
+  const [reusingDocId, setReusingDocId] = useState(null);
+  const [openComposerMenu, setOpenComposerMenu] = useState(null); // null | "mode" | "coach"
+  const composerMenuRef = useRef(null);
   const {
-    width: sidebarWidth,
+    sidebarWidth,
+    collapsed: sidebarCollapsed,
     isDesktop: isSidebarDesktop,
     isDragging: isResizingSidebar,
+    toggleCollapsed: toggleSidebarCollapsed,
     handleResizeStart: handleSidebarResizeStart,
     handleResetWidth: handleResetSidebarWidth,
-  } = useResizablePane({
-    storageKey: "chatterly_sidebar_width",
-    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
-    minBreakpoint: 1024,
-    direction: "left",
-    getBounds: getSidebarWidthBounds,
-  });
+  } = useSidebarLayout();
+
+  useEffect(() => {
+    if (!openComposerMenu) return;
+    const onOutside = (e) => {
+      if (composerMenuRef.current && !composerMenuRef.current.contains(e.target)) {
+        setOpenComposerMenu(null);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, [openComposerMenu]);
 
   const AI_MODES = [
     { id: "general", label: "General", prefix: "" },
@@ -979,6 +997,7 @@ export default function AskDoubtClient() {
       const data = await res.json();
       if (res.ok && data.success && data.doc) {
         setStudyDocs((prev) => [data.doc, ...prev]);
+        setVaultDocs((prev) => [data.doc, ...prev.filter((d) => d.id !== data.doc.id)]);
         toast.success(`Indexed "${data.doc.fileName}" (${data.doc.pageCount} pages) free in MongoDB!`);
       } else {
         toast.error(data.message || "Could not index document.");
@@ -987,6 +1006,54 @@ export default function AskDoubtClient() {
       toast.error(err?.message || "Failed to read study file.");
     } finally {
       setUploadingDoc(false);
+    }
+  };
+
+  const handleToggleVault = async () => {
+    const next = !showVault;
+    setShowVault(next);
+    if (!next) return;
+    setLoadingVault(true);
+    try {
+      const res = await fetch("/api/study-docs?scope=all");
+      if (res.ok) {
+        const data = await res.json();
+        setVaultDocs(Array.isArray(data?.docs) ? data.docs : []);
+      }
+    } catch {
+      // silent
+    } finally {
+      setLoadingVault(false);
+    }
+  };
+
+  const handleReuseVaultDoc = async (doc) => {
+    if (!convoId || convoId === "Temporary Chat") {
+      toast.error("Open or start a saved chat first to attach a Study PDF.");
+      return;
+    }
+    if (studyDocs.some((d) => d.fileName === doc.fileName)) {
+      toast.info(`"${doc.fileName}" is already attached to this chat.`);
+      return;
+    }
+    setReusingDocId(doc.id);
+    try {
+      const res = await fetch("/api/study-docs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId, reuseDocId: doc.id }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.doc) {
+        setStudyDocs((prev) => [data.doc, ...prev]);
+        toast.success(`Attached "${data.doc.fileName}" (${data.doc.pageCount}p) from your vault!`);
+      } else {
+        toast.error(data.message || "Could not attach PDF from vault.");
+      }
+    } catch {
+      toast.error("Failed to attach PDF from vault.");
+    } finally {
+      setReusingDocId(null);
     }
   };
 
@@ -2233,52 +2300,150 @@ return (
           {/* ─── SIDEBAR ─── */}
           <div
             ref={sidebarRef}
-            style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
+            style={
+              isSidebarDesktop
+                ? {
+                    width: `${sidebarWidth}px`,
+                    transition: isResizingSidebar
+                      ? "none"
+                      : "width 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms ease",
+                  }
+                : undefined
+            }
             className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
               isSidebarOpen ? "translate-x-0" : "-translate-x-full"
             } lg:translate-x-0`}
           >
             {/* Logo */}
-            <div className="px-4 py-[16.75px] border-b border-[#D6CFBF] flex items-center justify-between flex-shrink-0">
-              <div className="flex items-center gap-2">
+            <div className={`py-[16.75px] border-b border-[#D6CFBF] flex items-center flex-shrink-0 ${sidebarCollapsed ? "px-2 justify-center" : "px-4 justify-between"}`}>
+              <div className="flex items-center gap-2 min-w-0">
                 <div className="w-7 h-7 rounded-md overflow-hidden border border-[#D6CFBF] flex-shrink-0">
                   <img src="/chatterly_logo.png" alt="logo" className="w-full h-full object-cover" />
                 </div>
-                <span className="serif text-[1.05rem] text-[#1C1F1A]">ChatterlyAI</span>
+                {!sidebarCollapsed && (
+                  <span className="serif text-[1.05rem] text-[#1C1F1A] truncate">ChatterlyAI</span>
+                )}
               </div>
-              <button
-                onClick={() => setIsSidebarOpen(false)}
-                className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
-              >
-                <X size={15} />
-              </button>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={toggleSidebarCollapsed}
+                  title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+                  aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+                  className="hidden lg:flex w-7 h-7 items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+                >
+                  {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+                </button>
+                <button
+                  onClick={() => setIsSidebarOpen(false)}
+                  className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md hover:bg-[#EDE7DA] transition-colors bg-transparent border-none cursor-pointer text-[#7A7568]"
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
 
             {/* Nav */}
-            <nav className="px-3 py-3 space-y-0.5 flex-shrink-0">
-              <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
-              <Link href="/dashboard" className="nav-item">
-                <LayoutDashboard size={15} /> Dashboard
+            <nav className={`py-3 space-y-0.5 flex-shrink-0 ${sidebarCollapsed ? "px-2" : "px-3"}`}>
+              {!sidebarCollapsed && (
+                <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0] px-3 mb-2">Menu</p>
+              )}
+              <Link
+                href="/dashboard"
+                title="Dashboard"
+                className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+              >
+                <LayoutDashboard size={15} /> {!sidebarCollapsed && "Dashboard"}
               </Link>
-              <Link href="/ask-doubt" className="nav-item active">
-                <Lightbulb size={15} /> AI Chatbot
+              <Link
+                href="/ask-doubt"
+                title="AI Chatbot"
+                className={`nav-item active ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+              >
+                <Lightbulb size={15} /> {!sidebarCollapsed && "AI Chatbot"}
               </Link>
-              <Link href="/chat" className="nav-item">
-                <MessageCircleMore size={15} /> Chat with Friends
+              <Link
+                href="/chat"
+                title="Chat with Friends"
+                className={`nav-item ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+              >
+                <MessageCircleMore size={15} /> {!sidebarCollapsed && "Chat with Friends"}
               </Link>
             </nav>
 
             {/* Divider + New Chat */}
-            <div className="px-3 py-2 flex-shrink-0">
+            <div className={`py-2 flex-shrink-0 ${sidebarCollapsed ? "px-2" : "px-3"}`}>
               <div className="h-px bg-[#D6CFBF] mb-2" />
-              <button onClick={handleNewChat} className="new-chat-btn">
-                <MessageSquareDiff size={14} /> New Chat
+              <button
+                onClick={handleNewChat}
+                title="New Chat"
+                className={`new-chat-btn ${sidebarCollapsed ? "justify-center !px-0" : ""}`}
+              >
+                <MessageSquareDiff size={14} /> {!sidebarCollapsed && "New Chat"}
               </button>
               <div className="h-px bg-[#D6CFBF] mt-2" />
             </div>
 
-            {/* Chat history */}
+            {/* Chat history & Study PDFs Vault */}
+            {sidebarCollapsed ? (
+              <div className="flex-1 flex flex-col items-center py-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleSidebarCollapsed();
+                    handleToggleVault();
+                  }}
+                  title="My Study PDFs Vault"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-[#5C6B5C] hover:bg-[#EDE7DA] bg-transparent border-none cursor-pointer transition-colors"
+                >
+                  <FolderOpen size={15} />
+                </button>
+              </div>
+            ) : (
             <div className="thin-scroll flex-1 overflow-y-auto px-3 py-1">
+              {/* Quick Sidebar Search + Filter Chips */}
+              <div className="mb-2.5 space-y-1.5">
+                <div className="relative">
+                  <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#A09B92] pointer-events-none" />
+                  <input
+                    type="text"
+                    value={sidebarSearch}
+                    onChange={(e) => setSidebarSearch(e.target.value)}
+                    placeholder="Filter chats or #tags..."
+                    className="w-full pl-7 pr-6 py-1.5 text-[11px] rounded-lg border border-[#D6CFBF] bg-[#F3EDE1]/65 text-[#1C1F1A] placeholder:text-[#A09B92] focus:outline-none focus:border-[#5C6B5C]"
+                  />
+                  {sidebarSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSidebarSearch("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#A09B92] hover:text-[#1C1F1A] bg-transparent border-none cursor-pointer p-0"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  {[
+                    { id: "all", label: "All" },
+                    { id: "pinned", label: "Pinned" },
+                    { id: "tagged", label: "Tagged" },
+                  ].map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setSidebarFilter(chip.id)}
+                      className={`text-[10px] px-2 py-0.5 rounded-full border cursor-pointer transition ${
+                        sidebarFilter === chip.id
+                          ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                          : "bg-transparent text-[#7A7568] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between px-2 mb-2">
                 <p className="text-[0.62rem] font-medium tracking-[0.1em] uppercase text-[#C4BDB0]">
                   {showArchived ? "Archived" : "History"}
@@ -2295,10 +2460,29 @@ return (
                   </button>
                 )}
               </div>
-              {user_ai_chats.filter((c) => Boolean(c.archived) === showArchived).length > 0 ? (
-                user_ai_chats
-                  .filter((c) => Boolean(c.archived) === showArchived)
-                  .map((chat, idx) => (
+              {(() => {
+                const q = sidebarSearch.trim().toLowerCase();
+                const filteredChats = user_ai_chats.filter((c) => {
+                  if (Boolean(c.archived) !== showArchived) return false;
+                  if (sidebarFilter === "pinned" && c.priority !== "high") return false;
+                  if (sidebarFilter === "tagged" && !(Array.isArray(c.tags) && c.tags.length > 0)) return false;
+                  if (q) {
+                    const nameMatch = (c.name || "").toLowerCase().includes(q);
+                    const tagMatch = Array.isArray(c.tags) && c.tags.some((t) => String(t).toLowerCase().includes(q.replace(/^#/, "")));
+                    if (!nameMatch && !tagMatch) return false;
+                  }
+                  return true;
+                });
+
+                if (filteredChats.length === 0) {
+                  return (
+                    <p className="text-xs text-[#C4BDB0] px-2 py-1">
+                      {q || sidebarFilter !== "all" ? "No matching chats" : "No previous chats"}
+                    </p>
+                  );
+                }
+
+                return filteredChats.map((chat, idx) => (
                   <div key={chat._id || chat.convoId || idx} className="relative group mb-0.5">
                     <AnimatePresence>
                       {editingChatId === chat._id ? (
@@ -2380,19 +2564,86 @@ return (
                       </div>
                     )}
                   </div>
-                ))
-              ) : (
-                <p className="text-xs text-[#C4BDB0] px-2 py-1">No previous chats</p>
-              )}
-            </div>
+                ));
+              })()}
 
-            {/* Logout */}
-            <div className="px-3 pb-4 pt-2 border-t border-[#D6CFBF] flex-shrink-0">
-              <button onClick={handleLogout} className="logout-btn">
-                <LogOut size={15} /> Logout
-              </button>
+              {/* Collapsible Study PDFs Vault */}
+              <div className="mt-3 pt-2 border-t border-[#E8E2D6]">
+                <button
+                  type="button"
+                  onClick={handleToggleVault}
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] font-medium text-[#5C6B5C] hover:bg-[#EDE7DA] bg-transparent border-none cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <FolderOpen size={13} />
+                    My Study PDFs
+                  </span>
+                  <ChevronDown
+                    size={12}
+                    className={`transition-transform ${showVault ? "rotate-180" : ""}`}
+                  />
+                </button>
+                <AnimatePresence initial={false}>
+                  {showVault && (
+                    <motion.div
+                      key="study-pdf-vault"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                      className="mt-1 space-y-1 px-1 pb-1 overflow-hidden"
+                    >
+                      {loadingVault ? (
+                        <p className="text-[11px] text-[#A09B92] px-2 py-1">Loading vault…</p>
+                      ) : vaultDocs.length === 0 ? (
+                        <p className="text-[11px] text-[#A09B92] px-2 py-1">
+                          Attach a PDF or .txt note in any chat to save it here.
+                        </p>
+                      ) : (
+                        vaultDocs.map((doc) => {
+                          const alreadyAttached = studyDocs.some((d) => d.fileName === doc.fileName);
+                          return (
+                            <div
+                              key={doc.id}
+                              className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-[#F3EDE1]/70 hover:bg-[#EDE7DA] border border-[#E8E2D6] hover:border-[#7A8F6F] text-[11px] transition-colors duration-150"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-medium text-[#1C1F1A]" title={doc.fileName}>
+                                  {doc.fileName}
+                                </p>
+                                <p className="text-[10px] text-[#A09B92]">{doc.pageCount}p</p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={alreadyAttached || reusingDocId === doc.id}
+                                onClick={() => handleReuseVaultDoc(doc)}
+                                className={`text-[10px] px-2 py-0.5 rounded-md border flex-shrink-0 cursor-pointer transition-colors duration-150 ${
+                                  alreadyAttached
+                                    ? "bg-[#EDF2EC] text-[#5C6B5C] border-[#B8C7B4] cursor-default"
+                                    : "bg-[#FDFAF5] text-[#3A4A3A] border-[#D6CFBF] hover:bg-[#EDE7DA] hover:border-[#7A8F6F]"
+                                }`}
+                              >
+                                {reusingDocId === doc.id ? "…" : alreadyAttached ? "Added" : "Reuse"}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
             </div>
-            {isSidebarDesktop && (
+            )}
+
+            {/* Focus Timer + Study Deck + Status & Logout Footer */}
+            <SidebarProductivityFooter
+              user={user}
+              userEmail={userEmail}
+              collapsed={sidebarCollapsed}
+              onLogout={handleLogout}
+            />
+            {isSidebarDesktop && !sidebarCollapsed && (
               <ResizeHandle
                 side="right"
                 active={isResizingSidebar}
@@ -2444,7 +2695,16 @@ return (
 
           {/* ─── MAIN ─── */}
           <div
-            style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+            style={
+              isSidebarDesktop
+                ? {
+                    marginLeft: `${sidebarWidth}px`,
+                    transition: isResizingSidebar
+                      ? "none"
+                      : "margin-left 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  }
+                : undefined
+            }
             className="flex flex-col flex-1 min-h-0 overflow-hidden lg:ml-60"
           >
 
@@ -2907,122 +3167,9 @@ return (
                   </button>
                 )}
 
-                {/* ─── INPUT BAR ─── */}
-                <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-20">
+                {/* ─── INPUT BAR (UNIFIED MODERN COMPOSER) ─── */}
+                <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-3 sm:px-5 py-3 z-20">
                   <div className="max-w-4xl mx-auto">
-                    <div className="flex items-center gap-1.5 mb-2 overflow-x-auto">
-                      {allAiModes.map((m) => {
-                        const isCustom = String(m.id).startsWith("custom-");
-                        return (
-                          <div key={m.id} className="inline-flex items-center gap-0.5 flex-shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setAiMode(m.id)}
-                              className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap ${
-                                aiMode === m.id
-                                  ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
-                                  : "bg-[#FDFAF5] text-[#7A7568] border-[#D6CFBF] hover:bg-[#EDE7DA]"
-                              }`}
-                            >
-                              {m.label}
-                            </button>
-                            {isCustom && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteCustomMode(m.id)}
-                                className="text-[10px] px-1 text-[#A09B92] hover:text-[#B94040] bg-transparent border-none cursor-pointer"
-                                title="Delete custom mode"
-                              >
-                                ×
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() => setShowNewModeModal(true)}
-                        className="text-[11px] px-2.5 py-1 rounded-full border border-dashed border-[#D6CFBF] bg-transparent text-[#5C6B5C] hover:bg-[#EDE7DA] cursor-pointer whitespace-nowrap inline-flex items-center gap-1 flex-shrink-0"
-                      >
-                        <Plus size={11} /> Mode
-                      </button>
-                      <span className="h-3.5 w-px bg-[#D6CFBF] mx-0.5 flex-shrink-0" />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCrewMode((m) => (m === "debate" ? "normal" : "debate"))
-                        }
-                        className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap inline-flex items-center gap-1 flex-shrink-0 ${
-                          crewMode === "debate"
-                            ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
-                            : "bg-[#FDFAF5] text-[#5C6B5C] border-[#D6CFBF] hover:bg-[#EDE7DA]"
-                        }`}
-                        title="Two CrewAI perspectives + synthesis"
-                      >
-                        <Swords size={11} /> Agent Debate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCrewMode((m) => (m === "interview" ? "normal" : "interview"))
-                        }
-                        className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap inline-flex items-center gap-1 flex-shrink-0 ${
-                          crewMode === "interview"
-                            ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
-                            : "bg-[#FDFAF5] text-[#5C6B5C] border-[#D6CFBF] hover:bg-[#EDE7DA]"
-                        }`}
-                        title="Interactive mock interviewer coach"
-                      >
-                        <Award size={11} /> Mock Interview
-                      </button>
-                      {crewMode === "interview" && messages.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={handleScoreMockInterview}
-                          disabled={scoringInterview}
-                          className="text-[11px] px-2.5 py-1 rounded-full bg-[#EDF2EC] text-[#3A4A3A] border border-[#B8C7B4] cursor-pointer whitespace-nowrap flex-shrink-0 disabled:opacity-50"
-                        >
-                          {scoringInterview ? "Scoring…" : "Score Answer"}
-                        </button>
-                      )}
-                    </div>
-                    {studyDocs.length > 0 && (
-                      <div className="flex items-center gap-1.5 mb-2 overflow-x-auto">
-                        {studyDocs.map((d) => (
-                          <span
-                            key={d.id}
-                            className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-[#EDF2EC] border border-[#B8C7B4] text-[#3A4A3A] whitespace-nowrap flex-shrink-0"
-                          >
-                            <FileText size={11} />
-                            {d.fileName} ({d.pageCount}p)
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveStudyDoc(d.id)}
-                              className="bg-transparent border-none text-[#7A7568] hover:text-[#B94040] cursor-pointer p-0 leading-none"
-                              title="Remove study document"
-                            >
-                              <X size={11} />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {replyingTo && (
-                      <div className="mb-2 px-3 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
-                        <div className="flex-1 min-w-0 overflow-hidden">
-                          <p className="font-medium text-[#3A4A3A] truncate">Replying to {replyingTo.senderName}</p>
-                          <p className="text-[#7A7568] truncate">{replyingTo.text}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setReplyingTo(null)}
-                          className="flex-shrink-0 text-[#A09B92] hover:text-[#1C1F1A] bg-transparent border-none cursor-pointer"
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                    )}
-                    <div className="flex items-end gap-2">
                     <input
                       ref={studyDocInputRef}
                       type="file"
@@ -3030,40 +3177,314 @@ return (
                       onChange={handleAttachStudyFile}
                       className="hidden"
                     />
-                    <button
-                      type="button"
-                      disabled={uploadingDoc}
-                      onClick={() => studyDocInputRef.current?.click()}
-                      title="Attach PDF or Lecture Notes (.pdf, .txt, .md) for Q&A with page citations"
-                      className="w-10 h-10 rounded-xl border border-[#D6CFBF] bg-[#FDFAF5] hover:bg-[#EDE7DA] text-[#5C6B5C] flex items-center justify-center flex-shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      <Paperclip size={16} />
-                    </button>
-                    <textarea
-                      ref={inputRef}
-                      value={input}
-                      onChange={(e) => setInput(e.target.value)}
-                      onInput={(e) => {
-                        e.target.style.height = "auto";
-                        e.target.style.height = `${e.target.scrollHeight}px`;
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          handleSubmit();
-                          const el = inputRef.current;
-                          el.style.height = "auto";
-                        }
-                      }}
-                      placeholder="Type a message… use /img to generate images"
-                      rows={2}
-                      className="chat-input flex-1 px-4 py-2.5 min-h-[3rem] max-h-[12rem]"
-                    />
 
-                    {/* Mic */}
-                    <button onClick={toggleListening} className={`mic-btn flex-shrink-0 ${listening ? "listening" : ""}`}>
-                      {listening ? <MicOff size={16} /> : <Mic size={16} />}
-                    </button>
+                    <div
+                      ref={composerMenuRef}
+                      className="rounded-2xl border border-[#D6CFBF] bg-[#FDFAF5] shadow-[0_2px_14px_rgba(28,31,26,0.06)] focus-within:border-[#5C6B5C] focus-within:shadow-[0_0_0_3px_rgba(92,107,92,0.12)] transition-all"
+                    >
+                      {/* Top Attachments & Reply Context Strip */}
+                      {(studyDocs.length > 0 || replyingTo) && (
+                        <div className="px-3.5 pt-2.5 pb-2 border-b border-[#E8E2D6] space-y-2">
+                          {replyingTo && (
+                            <div className="px-2.5 py-1.5 rounded-xl bg-[#F3EDE1] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
+                              <div className="flex-1 min-w-0">
+                                <p className="font-medium text-[#3A4A3A] truncate">
+                                  Replying to {replyingTo.senderName}
+                                </p>
+                                <p className="text-[#7A7568] truncate">{replyingTo.text}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setReplyingTo(null)}
+                                className="flex-shrink-0 text-[#A09B92] hover:text-[#1C1F1A] bg-transparent border-none cursor-pointer p-0.5"
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          )}
+
+                          {studyDocs.length > 0 && (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {studyDocs.map((d) => (
+                                <span
+                                  key={d.id}
+                                  className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg bg-[#EDF2EC] border border-[#B8C7B4] text-[#3A4A3A]"
+                                >
+                                  <FileText size={11} className="flex-shrink-0" />
+                                  <span className="truncate max-w-[200px]">{d.fileName}</span>
+                                  <span className="text-[10px] opacity-75">({d.pageCount}p)</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveStudyDoc(d.id)}
+                                    className="bg-transparent border-none text-[#7A7568] hover:text-[#B94040] cursor-pointer p-0 leading-none"
+                                    title="Remove study document"
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Borderless Auto-Growing Textarea */}
+                      <textarea
+                        ref={inputRef}
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        onInput={(e) => {
+                          e.target.style.height = "auto";
+                          e.target.style.height = `${Math.min(180, e.target.scrollHeight)}px`;
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSubmit();
+                            if (inputRef.current) inputRef.current.style.height = "auto";
+                          }
+                        }}
+                        placeholder="Ask anything… type /img for images, Shift+Enter for new line"
+                        rows={1}
+                        className="w-full resize-none bg-transparent border-0 outline-none px-4 pt-3 pb-1.5 text-[0.9rem] text-[#1C1F1A] placeholder:text-[#A09B92] min-h-[44px] max-h-[180px] leading-relaxed"
+                      />
+
+                      {/* Unified Bottom Toolbar */}
+                      <div className="px-2.5 pb-2.5 pt-1 flex items-center justify-between gap-2 relative">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {/* Attach Study PDF/Notes */}
+                          <button
+                            type="button"
+                            disabled={uploadingDoc}
+                            onClick={() => studyDocInputRef.current?.click()}
+                            title="Attach PDF or Lecture Notes (.pdf, .txt, .md) for Q&A with page citations"
+                            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border border-[#E8E2D6] bg-[#F3EDE1]/70 hover:bg-[#EDE7DA] text-[#5C6B5C] text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-50"
+                          >
+                            <Paperclip size={13} />
+                            <span className="hidden sm:inline">
+                              {uploadingDoc ? "Indexing…" : "Attach"}
+                            </span>
+                          </button>
+
+                          {/* Compact Mode Selector Dropdown */}
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenComposerMenu((prev) => (prev === "mode" ? null : "mode"))
+                              }
+                              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11px] font-medium cursor-pointer transition-colors ${
+                                aiMode !== "general"
+                                  ? "bg-[#EDF2EC] border-[#B8C7B4] text-[#3A4A3A]"
+                                  : "bg-[#F3EDE1]/70 border-[#E8E2D6] text-[#5C6B5C] hover:bg-[#EDE7DA]"
+                              }`}
+                            >
+                              <SlidersHorizontal size={12} />
+                              <span>{allAiModes.find((m) => m.id === aiMode)?.label || "General"}</span>
+                              <ChevronDown
+                                size={11}
+                                className={`transition-transform ${openComposerMenu === "mode" ? "rotate-180" : ""}`}
+                              />
+                            </button>
+
+                            <AnimatePresence>
+                              {openComposerMenu === "mode" && (
+                                <motion.div
+                                  key="mode-popover"
+                                  initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: 4, scale: 0.97 }}
+                                  transition={{ duration: 0.15, ease: "easeOut" }}
+                                  className="absolute left-0 bottom-full mb-2 w-56 max-w-[calc(100vw-3rem)] rounded-xl border border-[#D6CFBF] bg-[#FDFAF5] shadow-xl p-1.5 z-40"
+                                >
+                                  <p className="text-[10px] uppercase tracking-wider text-[#A09B92] px-2.5 py-1">
+                                    Persona &amp; Mode
+                                  </p>
+                                  <div className="max-h-52 overflow-y-auto thin-scroll space-y-0.5">
+                                    {allAiModes.map((m) => {
+                                      const isCustom = String(m.id).startsWith("custom-");
+                                      const isActive = aiMode === m.id;
+                                      return (
+                                        <div key={m.id} className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setAiMode(m.id);
+                                              setOpenComposerMenu(null);
+                                            }}
+                                            className={`flex-1 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs border-none cursor-pointer text-left transition-colors duration-150 ${
+                                              isActive
+                                                ? "bg-[#3A4A3A] text-[#FDFAF5] font-medium"
+                                                : "bg-transparent text-[#4A4540] hover:bg-[#EDE7DA] hover:text-[#1C1F1A]"
+                                            }`}
+                                          >
+                                            <span className="truncate">{m.label}</span>
+                                            {isActive && <Check size={12} />}
+                                          </button>
+                                          {isCustom && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteCustomMode(m.id)}
+                                              className="p-1.5 rounded-md text-[#A09B92] hover:text-[#B94040] hover:bg-[#FCEAEA] bg-transparent border-none cursor-pointer transition-colors duration-150"
+                                              title="Delete custom mode"
+                                            >
+                                              <Trash2 size={12} />
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                  <div className="h-px bg-[#E8E2D6] my-1.5" />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenComposerMenu(null);
+                                      setShowNewModeModal(true);
+                                    }}
+                                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-[#5C6B5C] hover:bg-[#EDE7DA] hover:text-[#1C1F1A] bg-transparent border-none cursor-pointer transition-colors duration-150"
+                                  >
+                                    <Plus size={12} /> New Custom Mode
+                                  </button>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+
+                          {/* Compact AI Coach / Crew Dropdown */}
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenComposerMenu((prev) => (prev === "coach" ? null : "coach"))
+                              }
+                              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11px] font-medium cursor-pointer transition-colors ${
+                                crewMode !== "normal"
+                                  ? "bg-[#3A4A3A] border-[#3A4A3A] text-[#FDFAF5]"
+                                  : "bg-[#F3EDE1]/70 border-[#E8E2D6] text-[#5C6B5C] hover:bg-[#EDE7DA]"
+                              }`}
+                            >
+                              {crewMode === "debate" ? (
+                                <Swords size={12} />
+                              ) : crewMode === "interview" ? (
+                                <Award size={12} />
+                              ) : (
+                                <Bot size={12} />
+                              )}
+                              <span>
+                                {crewMode === "debate"
+                                  ? "Agent Debate"
+                                  : crewMode === "interview"
+                                  ? "Mock Interview"
+                                  : "Standard"}
+                              </span>
+                              <ChevronDown
+                                size={11}
+                                className={`transition-transform ${openComposerMenu === "coach" ? "rotate-180" : ""}`}
+                              />
+                            </button>
+
+                            <AnimatePresence>
+                              {openComposerMenu === "coach" && (
+                                <motion.div
+                                  key="coach-popover"
+                                  initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: 4, scale: 0.97 }}
+                                  transition={{ duration: 0.15, ease: "easeOut" }}
+                                  className="absolute right-0 sm:left-0 sm:right-auto bottom-full mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-[#D6CFBF] bg-[#FDFAF5] shadow-xl p-1.5 z-40 space-y-0.5"
+                                >
+                                  <p className="text-[10px] uppercase tracking-wider text-[#A09B92] px-2.5 py-1">
+                                    Reasoning Style
+                                  </p>
+                                  {[
+                                    {
+                                      id: "normal",
+                                      label: "Standard AI",
+                                      desc: "Fast direct answer & code help",
+                                      Icon: Bot,
+                                    },
+                                    {
+                                      id: "debate",
+                                      label: "Agent Debate",
+                                      desc: "Pro/con perspectives + synthesis",
+                                      Icon: Swords,
+                                    },
+                                    {
+                                      id: "interview",
+                                      label: "Mock Interview",
+                                      desc: "Follow-up questions + score rubric",
+                                      Icon: Award,
+                                    },
+                                  ].map(({ id, label, desc, Icon }) => {
+                                    const isActive = crewMode === id;
+                                    return (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        onClick={() => {
+                                          setCrewMode(id);
+                                          setOpenComposerMenu(null);
+                                        }}
+                                        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg border-none cursor-pointer text-left transition-colors duration-150 ${
+                                          isActive
+                                            ? "bg-[#3A4A3A] text-[#FDFAF5]"
+                                            : "bg-transparent text-[#1C1F1A] hover:bg-[#EDE7DA]"
+                                        }`}
+                                      >
+                                        <Icon size={14} className="mt-0.5 flex-shrink-0" />
+                                        <div className="min-w-0 flex-1">
+                                          <p className="text-xs font-medium leading-tight">{label}</p>
+                                          <p className={`text-[10px] mt-0.5 ${isActive ? "text-[#D6CFBF]" : "text-[#7A7568]"}`}>
+                                            {desc}
+                                          </p>
+                                        </div>
+                                        {isActive && <Check size={12} className="mt-0.5 flex-shrink-0" />}
+                                      </button>
+                                    );
+                                  })}
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+
+                          {crewMode === "interview" && messages.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={handleScoreMockInterview}
+                              disabled={scoringInterview}
+                              className="h-8 text-[11px] px-2.5 rounded-xl bg-[#EDF2EC] text-[#3A4A3A] border border-[#B8C7B4] cursor-pointer whitespace-nowrap font-medium disabled:opacity-50"
+                            >
+                              {scoringInterview ? "Scoring…" : "Score Answer"}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <button
+                            type="button"
+                            onClick={toggleListening}
+                            title={listening ? "Stop voice input" : "Voice input"}
+                            className={`w-8 h-8 rounded-full flex items-center justify-center border-none cursor-pointer transition-colors ${
+                              listening
+                                ? "bg-[#B94040] text-[#FDFAF5]"
+                                : "bg-[#F3EDE1] text-[#7A7568] hover:bg-[#EDE7DA]"
+                            }`}
+                          >
+                            {listening ? <MicOff size={15} /> : <Mic size={15} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSubmit}
+                            disabled={loading || !input.trim()}
+                            title="Send message"
+                            className="w-8 h-8 rounded-full bg-[#3A4A3A] hover:bg-[#1C1F1A] text-[#FDFAF5] border-none cursor-pointer flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            <Send size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
 
                     {/* Listening modal */}
                     {listening && (
@@ -3088,12 +3509,6 @@ return (
                         </div>
                       </div>
                     )}
-
-                    {/* Send */}
-                    <button onClick={handleSubmit} disabled={loading} className="send-btn flex-shrink-0">
-                      <Send size={16} />
-                    </button>
-                  </div>
                   </div>
                   <p className="text-[0.68rem] text-[#C4BDB0] text-center mt-1.5">
                     ChatterlyAI can make mistakes. Check important info.
