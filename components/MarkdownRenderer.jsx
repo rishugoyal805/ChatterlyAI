@@ -1,18 +1,169 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { Check, Copy, Eye, Code2 } from "lucide-react";
+import { Check, Copy, Eye, Code2, Play, Square, GitGraph } from "lucide-react";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
+
+function MermaidDiagram({ code }) {
+  const uid = useId().replace(/:/g, "_");
+  const [svg, setSvg] = useState("");
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const renderDiagram = async () => {
+      try {
+        const mermaidMod = await import("mermaid");
+        const mermaid = mermaidMod.default || mermaidMod;
+        const isDark =
+          typeof document !== "undefined" &&
+          document.documentElement.classList.contains("dark");
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+          theme: isDark ? "dark" : "neutral",
+        });
+        const result = await mermaid.render(`mmd_${uid}_${Date.now()}`, code);
+        if (active) {
+          setSvg(result?.svg || "");
+          setErr("");
+        }
+      } catch (e) {
+        if (active) {
+          setErr(e?.message || "Invalid Mermaid syntax");
+          setSvg("");
+        }
+      }
+    };
+    renderDiagram();
+    return () => {
+      active = false;
+    };
+  }, [code, uid]);
+
+  if (err) {
+    return (
+      <div className="p-3 text-xs text-[#F5CACA] bg-[#2F2121] font-mono">
+        Mermaid preview error: {err}
+      </div>
+    );
+  }
+  if (!svg) {
+    return <div className="p-4 text-xs text-[#C4BDB0]">Rendering diagram…</div>;
+  }
+
+  return (
+    <div
+      className="p-4 bg-[#FDFAF5] overflow-x-auto flex justify-center"
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
+  );
+}
+
+function runSandboxedJs(code) {
+  return new Promise((resolve) => {
+    const runId = `js_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.style.display = "none";
+
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      clearTimeout(timer);
+      iframe.remove();
+    };
+
+    const onMessage = (event) => {
+      if (event?.data?.runId !== runId) return;
+      cleanup();
+      resolve(event.data);
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve({ ok: false, output: "Execution timed out (3s limit)." });
+    }, 3000);
+
+    window.addEventListener("message", onMessage);
+
+    const wrappedHtml = `<!doctype html><html><body><script>
+      (function(){
+        var logs = [];
+        var fmt = function(a){ try { return typeof a === "object" ? JSON.stringify(a, null, 2) : String(a); } catch(e){ return String(a); } };
+        console.log = function(){ logs.push(Array.prototype.slice.call(arguments).map(fmt).join(" ")); };
+        console.warn = function(){ logs.push("WARN: " + Array.prototype.slice.call(arguments).map(fmt).join(" ")); };
+        console.error = function(){ logs.push("ERR: " + Array.prototype.slice.call(arguments).map(fmt).join(" ")); };
+        try {
+          var res = (function(){ "use strict"; ${code.replace(/<\/script>/gi, "<\\/script>")} })();
+          if (res !== undefined) logs.push("→ " + fmt(res));
+          parent.postMessage({ runId: ${JSON.stringify(runId)}, ok: true, output: logs.join("\\n") || "(No console output)" }, "*");
+        } catch (err) {
+          parent.postMessage({ runId: ${JSON.stringify(runId)}, ok: false, output: (logs.length ? logs.join("\\n") + "\\n" : "") + String(err) }, "*");
+        }
+      })();
+    </script></body></html>`;
+
+    iframe.srcdoc = wrappedHtml;
+    document.body.appendChild(iframe);
+  });
+}
+
+async function runBrowserPython(code) {
+  if (typeof window === "undefined") {
+    return { ok: false, output: "Browser runtime required." };
+  }
+  if (!window.__chatterlyPyodidePromise) {
+    window.__chatterlyPyodidePromise = new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[data-pyodide="1"]');
+      if (existing && window.loadPyodide) {
+        window.loadPyodide().then(resolve).catch(reject);
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js";
+      script.async = true;
+      script.dataset.pyodide = "1";
+      script.onload = async () => {
+        try {
+          const pyodide = await window.loadPyodide();
+          resolve(pyodide);
+        } catch (e) {
+          reject(e);
+        }
+      };
+      script.onerror = () => reject(new Error("Could not load free Python runtime (Pyodide CDN)."));
+      document.head.appendChild(script);
+    });
+  }
+
+  try {
+    const pyodide = await window.__chatterlyPyodidePromise;
+    let stdout = "";
+    let stderr = "";
+    pyodide.setStdout({ batched: (s) => { stdout += s + "\n"; } });
+    pyodide.setStderr({ batched: (s) => { stderr += s + "\n"; } });
+    const result = await pyodide.runPythonAsync(code);
+    const combined = [stdout.trim(), stderr.trim(), result !== undefined ? `→ ${String(result)}` : ""]
+      .filter(Boolean)
+      .join("\n");
+    return { ok: !stderr, output: combined || "(No output)" };
+  } catch (err) {
+    return { ok: false, output: String(err?.message || err) };
+  }
+}
 
 function CodeBlock({ className, children, inline, isMe }) {
   const [copied, setCopied] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [showDiagram, setShowDiagram] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [runResult, setRunResult] = useState(null);
 
   const match = /language-(\w+)/.exec(className || "");
   const lang = match?.[1]?.toLowerCase() || "";
@@ -34,6 +185,10 @@ function CodeBlock({ className, children, inline, isMe }) {
     );
   }
 
+  const isJs = lang === "js" || lang === "javascript";
+  const isPython = lang === "python" || lang === "py";
+  const isMermaid = lang === "mermaid";
+
   const handleCopy = async () => {
     const ok = await copyToClipboard(codeText);
     if (ok) {
@@ -44,13 +199,34 @@ function CodeBlock({ className, children, inline, isMe }) {
     }
   };
 
+  const handleRun = async () => {
+    if (running) return;
+    setRunning(true);
+    setRunResult(null);
+    const res = isJs
+      ? await runSandboxedJs(codeText)
+      : await runBrowserPython(codeText);
+    setRunResult(res);
+    setRunning(false);
+  };
+
   return (
     <div className="my-2.5 rounded-lg overflow-hidden border border-[#2F352E] bg-[#1C1F1A] text-[#F3EDE1]">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#262B24] border-b border-[#343B31] text-[11px] text-[#C4BDB0]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#262B24] border-b border-[#343B31] text-[11px] text-[#C4BDB0]">
         <span className="uppercase tracking-wider font-mono">
           {lang || "code"}
         </span>
         <div className="flex items-center gap-2">
+          {isMermaid && (
+            <button
+              type="button"
+              onClick={() => setShowDiagram((p) => !p)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#3A4A3A] text-[#FDFAF5] hover:bg-[#4A5D4A] border-none cursor-pointer text-[11px]"
+            >
+              {showDiagram ? <Code2 size={11} /> : <GitGraph size={11} />}
+              {showDiagram ? "Code" : "Diagram"}
+            </button>
+          )}
           {lang === "html" && (
             <button
               type="button"
@@ -59,6 +235,17 @@ function CodeBlock({ className, children, inline, isMe }) {
             >
               {showPreview ? <Code2 size={11} /> : <Eye size={11} />}
               {showPreview ? "Code" : "Preview"}
+            </button>
+          )}
+          {(isJs || isPython) && (
+            <button
+              type="button"
+              onClick={handleRun}
+              disabled={running}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#3A4A3A] text-[#FDFAF5] hover:bg-[#4A5D4A] border-none cursor-pointer text-[11px] disabled:opacity-60"
+            >
+              {running ? <Square size={10} /> : <Play size={10} />}
+              {running ? (isPython ? "Loading/Running…" : "Running…") : "Run"}
             </button>
           )}
           <button
@@ -72,7 +259,9 @@ function CodeBlock({ className, children, inline, isMe }) {
         </div>
       </div>
 
-      {showPreview && lang === "html" ? (
+      {isMermaid && showDiagram ? (
+        <MermaidDiagram code={codeText} />
+      ) : showPreview && lang === "html" ? (
         <iframe
           title="HTML Snippet Preview"
           srcDoc={codeText}
@@ -84,11 +273,48 @@ function CodeBlock({ className, children, inline, isMe }) {
           <code className={className}>{codeText}</code>
         </pre>
       )}
+
+      {runResult && (
+        <div
+          className={`px-3.5 py-2.5 border-t border-[#343B31] font-mono text-xs whitespace-pre-wrap ${
+            runResult.ok ? "bg-[#151A14] text-[#D4EDAC]" : "bg-[#241616] text-[#F5CACA]"
+          }`}
+        >
+          {runResult.output}
+        </div>
+      )}
     </div>
   );
 }
 
-export default function MarkdownRenderer({ content, isMe = false }) {
+/**
+ * Links bracketed PDF page citations `[Doc.pdf · p.4]` to an interactive handler
+ * outside fenced code blocks.
+ */
+function preprocessCitations(text, enableCitations) {
+  if (!enableCitations || !text) return text || "";
+  const parts = String(text).split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part.replace(
+        /\[([^\]\n]{1,100}?)\s*[·•,]\s*p\.?\s*(\d+)\]/gi,
+        (_m, fileName, page) => {
+          const cleanName = fileName.trim();
+          return `[📄 ${cleanName} · p.${page}](#cite:${encodeURIComponent(cleanName)}:${page})`;
+        }
+      );
+    })
+    .join("");
+}
+
+export default function MarkdownRenderer({
+  content,
+  isMe = false,
+  onCitationClick = null,
+}) {
+  const prepared = preprocessCitations(content || "", Boolean(onCitationClick));
+
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
@@ -105,14 +331,34 @@ export default function MarkdownRenderer({ content, isMe = false }) {
             <table className="md-table" {...props} />
           </div>
         ),
-        a: ({ ...props }) => (
-          <a
-            {...props}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`underline ${isMe ? "text-[#D4EDAC]" : "text-[#3A4A3A]"}`}
-          />
-        ),
+        a: ({ href, children, ...props }) => {
+          if (typeof href === "string" && href.startsWith("#cite:") && onCitationClick) {
+            const raw = href.slice(6);
+            const sep = raw.lastIndexOf(":");
+            const fileName = sep > 0 ? decodeURIComponent(raw.slice(0, sep)) : "";
+            const page = sep > 0 ? parseInt(raw.slice(sep + 1), 10) : 1;
+            return (
+              <button
+                type="button"
+                onClick={() => onCitationClick({ fileName, pageNumber: page })}
+                className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded bg-[#EDF2EC] text-[#3A4A3A] border border-[#B8C7B4] text-[11px] font-medium cursor-pointer hover:bg-[#DCE7DA] align-baseline"
+              >
+                {children}
+              </button>
+            );
+          }
+          return (
+            <a
+              {...props}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`underline ${isMe ? "text-[#D4EDAC]" : "text-[#3A4A3A]"}`}
+            >
+              {children}
+            </a>
+          );
+        },
         ul: ({ ...props }) => <ul className="list-disc pl-5 my-1.5 space-y-1" {...props} />,
         ol: ({ ...props }) => <ol className="list-decimal pl-5 my-1.5 space-y-1" {...props} />,
         blockquote: ({ ...props }) => (
@@ -127,7 +373,7 @@ export default function MarkdownRenderer({ content, isMe = false }) {
         ),
       }}
     >
-      {content || ""}
+      {prepared}
     </ReactMarkdown>
   );
 }

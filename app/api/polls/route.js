@@ -13,7 +13,7 @@ export async function POST(req) {
       );
     }
 
-    const { chatboxId, question, options } = await req.json();
+    const { chatboxId, question, options, allowMultiple = false } = await req.json();
     const cleanQuestion = typeof question === "string" ? question.trim().slice(0, 200) : "";
     const cleanOptions = Array.isArray(options)
       ? options.map((o) => String(o || "").trim().slice(0, 100)).filter(Boolean)
@@ -40,6 +40,7 @@ export async function POST(req) {
 
     const poll = {
       question: cleanQuestion,
+      allowMultiple: Boolean(allowMultiple),
       options: cleanOptions.slice(0, 6).map((text, idx) => ({
         id: `opt-${idx}-${Date.now()}`,
         text,

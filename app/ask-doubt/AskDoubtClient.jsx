@@ -35,14 +35,20 @@ import {
   Archive,
   ArchiveRestore,
   Plus,
+  Paperclip,
+  FileText,
+  Swords,
+  Award,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
+import InChatSearchBar from "@/components/InChatSearchBar";
 import ShareChatModal from "@/components/ask-doubt/ShareChatModal";
 import StudyToolsModal from "@/components/ask-doubt/StudyToolsModal";
 import ForwardMessageModal from "@/components/ForwardMessageModal";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import ThemeToggle from "@/components/ThemeToggle";
+import { extractStudyFilePages } from "@/lib/pdf-client";
 import { RiUnpinLine } from "react-icons/ri";
 import { TiPinOutline } from "react-icons/ti";
 import { Mic, MicOff } from "lucide-react";
@@ -66,6 +72,12 @@ import { useSearchParams } from "next/navigation";
 import React from "react";
 import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { useResizablePane } from "@/hooks/useResizablePane";
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  getSidebarWidthBounds,
+} from "@/lib/pane-limits";
+import ResizeHandle from "@/components/ResizeHandle";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
 import {
@@ -117,7 +129,30 @@ export default function AskDoubtClient() {
   const [newModeLabel, setNewModeLabel] = useState("");
   const [newModePrefix, setNewModePrefix] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const [crewMode, setCrewMode] = useState("normal"); // "normal" | "debate" | "interview"
+  const [scoringInterview, setScoringInterview] = useState(false);
+  const [studyDocs, setStudyDocs] = useState([]);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [citationPreview, setCitationPreview] = useState(null);
+  const [showInChatSearch, setShowInChatSearch] = useState(false);
+  const [inChatQuery, setInChatQuery] = useState("");
+  const [activeMatchPos, setActiveMatchPos] = useState(0);
+  const inChatSearchInputRef = useRef(null);
+  const studyDocInputRef = useRef(null);
   const aiAbortRef = useRef(null);
+  const {
+    width: sidebarWidth,
+    isDesktop: isSidebarDesktop,
+    isDragging: isResizingSidebar,
+    handleResizeStart: handleSidebarResizeStart,
+    handleResetWidth: handleResetSidebarWidth,
+  } = useResizablePane({
+    storageKey: "chatterly_sidebar_width",
+    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
+    minBreakpoint: 1024,
+    direction: "left",
+    getBounds: getSidebarWidthBounds,
+  });
 
   const AI_MODES = [
     { id: "general", label: "General", prefix: "" },
@@ -335,26 +370,17 @@ export default function AskDoubtClient() {
   }, [menuOpenId]);
 
   useEffect(() => {
-    const checkAuth = async () => {
+    const fetchSessionAndAuth = async () => {
       const session = await getSession();
       if (!session || !session.user) {
         router.push("/login");
         return;
-      } else {
-        setUser({
-          name: session.user.name || "",
-          image: session.user.image || "",
-        });
       }
-    };
-    checkAuth();
-  }, []);
-
-  // ✅ Get email from localStorage
-  useEffect(() => {
-    const fetchSession = async () => {
-      const session = await getSession();
-      if (session?.user?.email) {
+      setUser({
+        name: session.user.name || "",
+        image: session.user.image || "",
+      });
+      if (session.user.email) {
         setUserEmail(session.user.email);
       } else {
         setMessages([
@@ -365,8 +391,7 @@ export default function AskDoubtClient() {
         ]);
       }
     };
-
-    fetchSession();
+    fetchSessionAndAuth();
   }, []);
 
   //fetchUserChats the chats for the user
@@ -570,6 +595,7 @@ export default function AskDoubtClient() {
           convoId: convoId || "Temporary Chat",
           promptText,
           message: formatPromptWithMode(promptText),
+          crewMode,
           history,
           user_context,
         }),
@@ -924,7 +950,131 @@ export default function AskDoubtClient() {
     };
 
     fetchConversation();
+    if (convoId && convoId !== "Temporary Chat") {
+      fetch(`/api/study-docs?convoId=${encodeURIComponent(convoId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => setStudyDocs(Array.isArray(d?.docs) ? d.docs : []))
+        .catch(() => setStudyDocs([]));
+    } else {
+      setStudyDocs([]);
+    }
   }, [convoId]);
+
+  const handleAttachStudyFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!convoId || convoId === "Temporary Chat") {
+      toast.error("Please start or open a saved chat before attaching a study document.");
+      return;
+    }
+    setUploadingDoc(true);
+    try {
+      const { fileName, pages } = await extractStudyFilePages(file);
+      const res = await fetch("/api/study-docs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId, fileName, pages }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.doc) {
+        setStudyDocs((prev) => [data.doc, ...prev]);
+        toast.success(`Indexed "${data.doc.fileName}" (${data.doc.pageCount} pages) free in MongoDB!`);
+      } else {
+        toast.error(data.message || "Could not index document.");
+      }
+    } catch (err) {
+      toast.error(err?.message || "Failed to read study file.");
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const handleRemoveStudyDoc = async (docId) => {
+    try {
+      const res = await fetch(`/api/study-docs?id=${encodeURIComponent(docId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setStudyDocs((prev) => prev.filter((d) => d.id !== docId));
+        toast.success("Document removed.");
+      }
+    } catch {
+      toast.error("Could not remove document.");
+    }
+  };
+
+  const handleOpenCitation = async ({ fileName, pageNumber }) => {
+    if (!convoId || convoId === "Temporary Chat") return;
+    try {
+      const res = await fetch(
+        `/api/study-docs?convoId=${encodeURIComponent(convoId)}&fileName=${encodeURIComponent(
+          fileName
+        )}&page=${pageNumber}`
+      );
+      const data = await res.json();
+      if (res.ok && data.excerpt) {
+        setCitationPreview(data.excerpt);
+      } else {
+        toast.info(`Referenced ${fileName} (page ${pageNumber}).`);
+      }
+    } catch {
+      toast.error("Could not load citation excerpt.");
+    }
+  };
+
+  const handleScoreMockInterview = async () => {
+    if (messages.length === 0 || scoringInterview) return;
+    setScoringInterview(true);
+    try {
+      const transcript = messages
+        .filter((m) => m.role !== "system" && m.text)
+        .slice(-10)
+        .map((m) => `${m.role === "user" ? "Candidate" : "Interviewer"}: ${m.text}`)
+        .join("\n\n");
+      const activeChatName =
+        user_ai_chats.find((c) => c.convoId === convoId)?.name || "Mock Interview";
+      const res = await fetch("/api/interview-scores", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ convoId, topic: activeChatName, transcript }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.score) {
+        toast.success(
+          `Interview Scored: ${data.score.overall}/10 (Clarity ${data.score.clarity}, Depth ${data.score.technicalDepth}) — saved to Dashboard!`
+        );
+      } else {
+        toast.error(data.message || "Could not evaluate interview.");
+      }
+    } catch {
+      toast.error("Failed to evaluate interview.");
+    } finally {
+      setScoringInterview(false);
+    }
+  };
+
+  const inChatMatches = inChatQuery.trim()
+    ? messages.reduce((acc, m, i) => {
+        if (
+          m.role !== "system" &&
+          String(m.text || "")
+            .toLowerCase()
+            .includes(inChatQuery.trim().toLowerCase())
+        ) {
+          acc.push(i);
+        }
+        return acc;
+      }, [])
+    : [];
+
+  useEffect(() => {
+    if (inChatMatches.length === 0) return;
+    const clampedIdx = Math.min(activeMatchPos, inChatMatches.length - 1);
+    const targetMsgIdx = inChatMatches[clampedIdx];
+    const el = document.querySelector(`[data-ai-msg-idx="${targetMsgIdx}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [inChatQuery, activeMatchPos, inChatMatches.length]);
 
   const loadOlderMessages = async () => {
     if (!convoId || !hasOlderMessages || nextCursor === null || loadingOlder) {
@@ -1105,7 +1255,9 @@ export default function AskDoubtClient() {
         body: JSON.stringify({ convoId }),
       });
 
-      await fetchUserChats(); // Refresh chat list to reflect any changes in chat names
+      if (historySnapshot.length <= 2) {
+        await fetchUserChats(); // Refresh chat list to reflect auto-generated title
+      }
     } catch (err) {
       if (err?.name !== "AbortError") {
         const errorBubbleId = `err-ai-${Date.now()}`;
@@ -2070,7 +2222,7 @@ return (
           .thin-scroll::-webkit-scrollbar-thumb { background: #C8C0B0; border-radius: 4px; }
         `}</style>
 
-        <div className="min-h-screen flex flex-col bg-[#F3EDE1] relative">
+        <div className="h-screen overflow-hidden flex flex-col bg-[#F3EDE1] relative">
 
           {/* Sidebar overlay */}
           <div
@@ -2081,6 +2233,7 @@ return (
           {/* ─── SIDEBAR ─── */}
           <div
             ref={sidebarRef}
+            style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
             className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
               isSidebarOpen ? "translate-x-0" : "-translate-x-full"
             } lg:translate-x-0`}
@@ -2239,6 +2392,15 @@ return (
                 <LogOut size={15} /> Logout
               </button>
             </div>
+            {isSidebarDesktop && (
+              <ResizeHandle
+                side="right"
+                active={isResizingSidebar}
+                onMouseDown={handleSidebarResizeStart}
+                onTouchStart={handleSidebarResizeStart}
+                onDoubleClick={handleResetSidebarWidth}
+              />
+            )}
           </div>
 
           {/* ─── DELETE CHAT MODAL ─── */}
@@ -2281,7 +2443,10 @@ return (
           </AnimatePresence>
 
           {/* ─── MAIN ─── */}
-          <div className="flex flex-col flex-1 lg:ml-60">
+          <div
+            style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+            className="flex flex-col flex-1 min-h-0 overflow-hidden lg:ml-60"
+          >
 
             {/* Header */}
             <header className="bg-[#F3EDE1]/90 backdrop-blur-md border-b border-[#D6CFBF] px-5 py-3.5 sticky top-0 z-20 flex items-center justify-between">
@@ -2333,6 +2498,23 @@ return (
                   </>
                 )}
                 <ThemeToggle />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInChatSearch((prev) => !prev);
+                    setActiveMatchPos(0);
+                    setTimeout(() => inChatSearchInputRef.current?.focus(), 60);
+                  }}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
+                    showInChatSearch
+                      ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                      : "bg-[#FDFAF5] border-[#D6CFBF] text-[#7A7568] hover:text-[#1C1F1A]"
+                  }`}
+                  title="Find in this chat"
+                >
+                  <Search size={13} />
+                  <span className="hidden md:inline">Find</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent("open-global-search"))}
@@ -2389,8 +2571,39 @@ return (
             )}
 
             {/* ─── CHAT BODY ─── */}
-            <main className="flex-1 relative overflow-x-hidden">
-              <div className="h-full flex flex-col">
+            <main className="flex-1 relative min-h-0 overflow-hidden flex flex-col">
+              <div className="h-full flex-1 flex flex-col min-h-0">
+                <InChatSearchBar
+                  open={showInChatSearch}
+                  query={inChatQuery}
+                  onQueryChange={(val) => {
+                    setInChatQuery(val);
+                    setActiveMatchPos(0);
+                  }}
+                  matchCount={inChatMatches.length}
+                  activeMatchIdx={
+                    inChatMatches.length > 0
+                      ? Math.min(activeMatchPos, inChatMatches.length - 1)
+                      : 0
+                  }
+                  onPrev={() =>
+                    setActiveMatchPos((p) =>
+                      inChatMatches.length
+                        ? (p - 1 + inChatMatches.length) % inChatMatches.length
+                        : 0
+                    )
+                  }
+                  onNext={() =>
+                    setActiveMatchPos((p) =>
+                      inChatMatches.length ? (p + 1) % inChatMatches.length : 0
+                    )
+                  }
+                  onClose={() => {
+                    setShowInChatSearch(false);
+                    setInChatQuery("");
+                  }}
+                  inputRef={inChatSearchInputRef}
+                />
 
                 {/* Messages */}
                 <div
@@ -2399,7 +2612,7 @@ return (
                     const el = e.currentTarget;
                     setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 220);
                   }}
-                  className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-44"
+                  className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4"
                 >
                   {hasOlderMessages && (
                     <div className="flex justify-center">
@@ -2439,12 +2652,17 @@ return (
                   {messages.map((msg, index) => (
                     <div
                       key={msg.id || index}
+                      data-ai-msg-idx={index}
                       className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                     >
                       <div className={`px-4 py-3 break-words ${
                         msg.role === "user"
                           ? "bubble-user max-w-[70%] sm:max-w-md"
                           : "bubble-ai max-w-[90%] sm:max-w-2xl overflow-x-auto"
+                      } ${
+                        inChatMatches[activeMatchPos] === index
+                          ? "ring-2 ring-[#5C6B5C] ring-offset-2"
+                          : ""
                       }`}>
 
                         {/* Sender label */}
@@ -2507,7 +2725,11 @@ return (
                                 </div>
                               </div>
                             ) : (
-                              <MarkdownRenderer content={msg.text} isMe={msg.role === "user"} />
+                              <MarkdownRenderer
+                                content={msg.text}
+                                isMe={msg.role === "user"}
+                                onCitationClick={handleOpenCitation}
+                              />
                             )}
 
                             {fullscreenImage && (
@@ -2686,7 +2908,7 @@ return (
                 )}
 
                 {/* ─── INPUT BAR ─── */}
-                <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-40">
+                <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-20">
                   <div className="max-w-4xl mx-auto">
                     <div className="flex items-center gap-1.5 mb-2 overflow-x-auto">
                       {allAiModes.map((m) => {
@@ -2724,7 +2946,67 @@ return (
                       >
                         <Plus size={11} /> Mode
                       </button>
+                      <span className="h-3.5 w-px bg-[#D6CFBF] mx-0.5 flex-shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCrewMode((m) => (m === "debate" ? "normal" : "debate"))
+                        }
+                        className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap inline-flex items-center gap-1 flex-shrink-0 ${
+                          crewMode === "debate"
+                            ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                            : "bg-[#FDFAF5] text-[#5C6B5C] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                        }`}
+                        title="Two CrewAI perspectives + synthesis"
+                      >
+                        <Swords size={11} /> Agent Debate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCrewMode((m) => (m === "interview" ? "normal" : "interview"))
+                        }
+                        className={`text-[11px] px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap inline-flex items-center gap-1 flex-shrink-0 ${
+                          crewMode === "interview"
+                            ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                            : "bg-[#FDFAF5] text-[#5C6B5C] border-[#D6CFBF] hover:bg-[#EDE7DA]"
+                        }`}
+                        title="Interactive mock interviewer coach"
+                      >
+                        <Award size={11} /> Mock Interview
+                      </button>
+                      {crewMode === "interview" && messages.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleScoreMockInterview}
+                          disabled={scoringInterview}
+                          className="text-[11px] px-2.5 py-1 rounded-full bg-[#EDF2EC] text-[#3A4A3A] border border-[#B8C7B4] cursor-pointer whitespace-nowrap flex-shrink-0 disabled:opacity-50"
+                        >
+                          {scoringInterview ? "Scoring…" : "Score Answer"}
+                        </button>
+                      )}
                     </div>
+                    {studyDocs.length > 0 && (
+                      <div className="flex items-center gap-1.5 mb-2 overflow-x-auto">
+                        {studyDocs.map((d) => (
+                          <span
+                            key={d.id}
+                            className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-[#EDF2EC] border border-[#B8C7B4] text-[#3A4A3A] whitespace-nowrap flex-shrink-0"
+                          >
+                            <FileText size={11} />
+                            {d.fileName} ({d.pageCount}p)
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveStudyDoc(d.id)}
+                              className="bg-transparent border-none text-[#7A7568] hover:text-[#B94040] cursor-pointer p-0 leading-none"
+                              title="Remove study document"
+                            >
+                              <X size={11} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {replyingTo && (
                       <div className="mb-2 px-3 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
                         <div className="flex-1 min-w-0 overflow-hidden">
@@ -2741,6 +3023,22 @@ return (
                       </div>
                     )}
                     <div className="flex items-end gap-2">
+                    <input
+                      ref={studyDocInputRef}
+                      type="file"
+                      accept=".pdf,.txt,.md"
+                      onChange={handleAttachStudyFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingDoc}
+                      onClick={() => studyDocInputRef.current?.click()}
+                      title="Attach PDF or Lecture Notes (.pdf, .txt, .md) for Q&A with page citations"
+                      className="w-10 h-10 rounded-xl border border-[#D6CFBF] bg-[#FDFAF5] hover:bg-[#EDE7DA] text-[#5C6B5C] flex items-center justify-center flex-shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Paperclip size={16} />
+                    </button>
                     <textarea
                       ref={inputRef}
                       value={input}
@@ -2832,8 +3130,40 @@ return (
         <StudyToolsModal
           open={showStudyTools}
           convoId={convoId}
+          deckName={
+            user_ai_chats.find((c) => c.convoId === convoId)?.name ||
+            "AI Study Deck"
+          }
           onClose={() => setShowStudyTools(false)}
         />
+        {citationPreview && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+            onClick={() => setCitationPreview(null)}
+          >
+            <div
+              className="w-full max-w-lg max-h-[75vh] flex flex-col bg-[#FDFAF5] border border-[#D6CFBF] rounded-2xl shadow-xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 py-3 bg-[#F3EDE1] border-b border-[#E8E2D6]">
+                <span className="text-xs font-semibold text-[#3A4A3A] flex items-center gap-1.5">
+                  <FileText size={13} />
+                  {citationPreview.fileName} · Page {citationPreview.pageNumber}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCitationPreview(null)}
+                  className="p-1 bg-transparent border-none text-[#7A7568] cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto text-xs sm:text-sm leading-relaxed text-[#1C1F1A] whitespace-pre-wrap">
+                {citationPreview.text}
+              </div>
+            </div>
+          </div>
+        )}
         <ForwardMessageModal
           open={Boolean(forwardTarget)}
           messageText={forwardTarget?.text || ""}

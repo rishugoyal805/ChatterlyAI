@@ -32,6 +32,13 @@ import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
 import ThemeToggle from "@/components/ThemeToggle";
 import ActivityChart from "@/components/dashboard/ActivityChart";
+import StudyMasteryPanel from "@/components/dashboard/StudyMasteryPanel";
+import ResizeHandle from "@/components/ResizeHandle";
+import { useResizablePane } from "@/hooks/useResizablePane";
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  getSidebarWidthBounds,
+} from "@/lib/pane-limits";
 import { copyToClipboard } from "@/lib/clipboard";
 
 export default function Dashboard() {
@@ -46,31 +53,35 @@ export default function Dashboard() {
   const [messageResults, setMessageResults] = useState({ aiResults: [], friendResults: [] });
   const [isSearchingMessages, setIsSearchingMessages] = useState(false);
   const sidebarRef = useRef(null);
+  const {
+    width: sidebarWidth,
+    isDesktop: isSidebarDesktop,
+    isDragging: isResizingSidebar,
+    handleResizeStart: handleSidebarResizeStart,
+    handleResetWidth: handleResetSidebarWidth,
+  } = useResizablePane({
+    storageKey: "chatterly_sidebar_width",
+    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
+    minBreakpoint: 1024,
+    direction: "left",
+    getBounds: getSidebarWidthBounds,
+  });
   useEffect(() => {
-    const fetchSession = async () => {
-      const session = await getSession();
-      if (session?.user?.email) {
-        setUserEmail(session.user.email);
-      }
-    };
-
-    fetchSession();
-  }, []);
-
-  useEffect(() => {
-    const checkAuth = async () => {
+    const fetchSessionAndAuth = async () => {
       const session = await getSession();
       if (!session || !session.user) {
         router.push("/login");
         return;
-      } else {
-        setUser({
-          name: session.user.name || "",
-          image: session.user.image || "",
-        });
+      }
+      setUser({
+        name: session.user.name || "",
+        image: session.user.image || "",
+      });
+      if (session.user.email) {
+        setUserEmail(session.user.email);
       }
     };
-    checkAuth();
+    fetchSessionAndAuth();
   }, []);
 
   const [friends, setFriends] = useState([]);
@@ -338,6 +349,7 @@ return (
         {/* ─── SIDEBAR ─── */}
         <div
           ref={sidebarRef}
+          style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
           className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
             isSidebarOpen ? "translate-x-0" : "-translate-x-full"
           } lg:translate-x-0`}
@@ -382,10 +394,22 @@ return (
               Logout
             </button>
           </div>
+          {isSidebarDesktop && (
+            <ResizeHandle
+              side="right"
+              active={isResizingSidebar}
+              onMouseDown={handleSidebarResizeStart}
+              onTouchStart={handleSidebarResizeStart}
+              onDoubleClick={handleResetSidebarWidth}
+            />
+          )}
         </div>
 
         {/* ─── MAIN ─── */}
-        <div className="lg:ml-60 flex flex-col min-h-screen">
+        <div
+          style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+          className="lg:ml-60 flex flex-col min-h-screen"
+        >
 
           {/* Header */}
           <header className="sticky top-0 z-30 bg-[#F3EDE1]/90 backdrop-blur-md border-b border-[#D6CFBF] px-5 py-3.5 flex items-center justify-between">
@@ -536,6 +560,8 @@ return (
             </div>
 
             <ActivityChart analytics={analytics} />
+
+            <StudyMasteryPanel />
 
             {/* Tabs */}
             <div className="tab-bar mb-5 flex-wrap">

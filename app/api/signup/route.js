@@ -67,13 +67,16 @@ export async function POST(req) {
       email: normalizedEmail,
       password: hashedPassword,
       createdAt: new Date(),
+      lastLoginAt: new Date(),
+      emailVerified: false,
+      tokenVersion: 0,
       name,
       chats_arr: [],
       frnd_arr: [],
     });
 
     const token = jwt.sign(
-      { id: result.insertedId, email: normalizedEmail },
+      { id: result.insertedId, email: normalizedEmail, tokenVersion: 0 },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );

@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import { X, BarChart2, Plus } from "lucide-react";
+import { X, BarChart2, Plus, Trash2 } from "lucide-react";
 
 export default function CreatePollModal({ open, onClose, onSubmit, busy }) {
   const [question, setQuestion] = useState("");
   const [options, setOptions] = useState(["", ""]);
+  const [allowMultiple, setAllowMultiple] = useState(false);
 
   if (!open) return null;
 
@@ -19,12 +20,18 @@ export default function CreatePollModal({ open, onClose, onSubmit, busy }) {
     }
   };
 
+  const handleRemoveOption = (idx) => {
+    if (options.length <= 2) return;
+    setOptions((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleCreate = () => {
     const cleanOpts = options.map((o) => o.trim()).filter(Boolean);
     if (!question.trim() || cleanOpts.length < 2) return;
-    onSubmit({ question: question.trim(), options: cleanOpts });
+    onSubmit({ question: question.trim(), options: cleanOpts, allowMultiple });
     setQuestion("");
     setOptions(["", ""]);
+    setAllowMultiple(false);
   };
 
   return (
@@ -65,14 +72,25 @@ export default function CreatePollModal({ open, onClose, onSubmit, busy }) {
         </label>
         <div className="space-y-2 mb-3">
           {options.map((opt, idx) => (
-            <input
-              key={idx}
-              type="text"
-              value={opt}
-              onChange={(e) => handleOptionChange(idx, e.target.value)}
-              placeholder={`Option ${idx + 1}`}
-              className="modal-input"
-            />
+            <div key={idx} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={opt}
+                onChange={(e) => handleOptionChange(idx, e.target.value)}
+                placeholder={`Option ${idx + 1}`}
+                className="modal-input flex-1"
+              />
+              {options.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveOption(idx)}
+                  title="Remove option"
+                  className="p-2 rounded-lg border border-[#D6CFBF] bg-[#F3EDE1] hover:bg-[#FCEAEA] hover:border-[#F5CACA] text-[#7A7568] hover:text-[#B94040] cursor-pointer transition flex-shrink-0"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
           ))}
         </div>
 
@@ -85,6 +103,36 @@ export default function CreatePollModal({ open, onClose, onSubmit, busy }) {
             <Plus size={12} /> Add option
           </button>
         )}
+
+        <div className="mb-4">
+          <label className="block text-xs font-medium text-[#7A7568] uppercase tracking-[0.08em] mb-1.5">
+            Selection Type
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setAllowMultiple(false)}
+              className={`px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                !allowMultiple
+                  ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                  : "bg-[#F3EDE1] text-[#4A4540] border-[#D6CFBF]"
+              }`}
+            >
+              Single Select
+            </button>
+            <button
+              type="button"
+              onClick={() => setAllowMultiple(true)}
+              className={`px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                allowMultiple
+                  ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                  : "bg-[#F3EDE1] text-[#4A4540] border-[#D6CFBF]"
+              }`}
+            >
+              Multiple Select
+            </button>
+          </div>
+        </div>
 
         <div className="flex justify-end gap-2 mt-2">
           <button

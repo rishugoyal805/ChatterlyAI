@@ -17,6 +17,7 @@ import { IoShieldCheckmarkOutline } from "react-icons/io5";
 import { FiGithub, FiLinkedin } from "react-icons/fi";
 import { RiImageAiFill } from "react-icons/ri";
 import Link from "next/link";
+import ThemeToggle from "@/components/ThemeToggle";
 
 const features = [
   {
@@ -91,6 +92,12 @@ export default function LandingPage() {
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
+    try {
+      if (sessionStorage.getItem("chatterly_warmed")) return;
+      sessionStorage.setItem("chatterly_warmed", "1");
+    } catch {
+      // ignore
+    }
     const urls = [
       process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL
         ? `${process.env.NEXT_PUBLIC_CHAT_SOCKET_BACKEND_URL}/health`
@@ -132,6 +139,9 @@ export default function LandingPage() {
           background: rgba(243,237,225,0.88);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
+        }
+        html.dark .nav-blur {
+          background: rgba(19, 23, 18, 0.88);
         }
 
         .sidebar-scroll::-webkit-scrollbar { width: 4px; }
@@ -180,6 +190,7 @@ export default function LandingPage() {
 
           {/* Desktop */}
           <div className="hidden md:flex items-center gap-2">
+            <ThemeToggle />
             <Link
               href="/login"
               className="nav-link-item text-sm text-[#7A7568] px-3 py-2 rounded-md transition-colors no-underline"

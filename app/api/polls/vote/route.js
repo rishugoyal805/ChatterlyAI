@@ -36,6 +36,7 @@ export async function POST(req) {
     }
 
     const voter = authUser.email;
+    const allowMultiple = Boolean(msgDoc.poll.allowMultiple);
     const nextOptions = msgDoc.poll.options.map((opt) => {
       const currentVotes = Array.isArray(opt.votes) ? opt.votes : [];
       const alreadyVoted = currentVotes.includes(voter);
@@ -45,6 +46,12 @@ export async function POST(req) {
           votes: alreadyVoted
             ? currentVotes.filter((v) => v !== voter)
             : [...currentVotes, voter],
+        };
+      }
+      if (!allowMultiple && alreadyVoted) {
+        return {
+          ...opt,
+          votes: currentVotes.filter((v) => v !== voter),
         };
       }
       return opt;

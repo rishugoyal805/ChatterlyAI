@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { isValidObjectId } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { ObjectId } from "mongodb";
 
 export async function GET(_req, { params }) {
@@ -22,6 +23,13 @@ export async function GET(_req, { params }) {
       return NextResponse.json(
         { error: "Shared conversation not found or is private" },
         { status: 404 }
+      );
+    }
+
+    if (chat.isFlagged) {
+      return NextResponse.json(
+        { error: "This shared conversation has been hidden due to safety reports." },
+        { status: 403 }
       );
     }
 
@@ -86,6 +94,70 @@ export async function GET(_req, { params }) {
     });
   } catch (error) {
     console.error("Public chat GET error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req, { params }) {
+  try {
+    const { id } = await params;
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: "Invalid share link" }, { status: 400 });
+    }
+
+    const ip = getClientIp(req);
+    const { allowed } = await checkRateLimit(`report-share:${ip}:${id}`, 3, 3600);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: "Report already recorded recently." },
+        { status: 429 }
+      );
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const reason = String(body?.reason || "Inappropriate content").trim().slice(0, 300);
+
+    const { db } = await connectToDatabase();
+    const convoObjId = new ObjectId(id);
+    const chat = await db.collection("chats").findOne({
+      convoId: convoObjId,
+      isPublic: true,
+    });
+    if (!chat) {
+      return NextResponse.json({ error: "Shared chat not found" }, { status: 404 });
+    }
+
+    await db.collection("content_reports").updateOne(
+      { convoId: id, reporterKey: ip },
+      {
+        $setOnInsert: {
+          convoId: id,
+          reporterKey: ip,
+          reason,
+          createdAt: new Date(),
+        },
+      },
+      { upsert: true }
+    );
+
+    const reportCount = await db
+      .collection("content_reports")
+      .countDocuments({ convoId: id });
+    if (reportCount >= 3) {
+      await db
+        .collection("chats")
+        .updateOne({ _id: chat._id }, { $set: { isFlagged: true } });
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Thank you. Your report has been recorded.",
+    });
+  } catch (error) {
+    console.error("Public chat report error:", error);
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 }

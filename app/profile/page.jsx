@@ -18,6 +18,9 @@ import {
   Ban,
   Download,
   Trash2,
+  ShieldCheck,
+  ShieldAlert,
+  LogOut as SignOutIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -25,6 +28,12 @@ import { Lock } from "lucide-react";
 import { getSession } from "next-auth/react";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
 import ThemeToggle from "@/components/ThemeToggle";
+import ResizeHandle from "@/components/ResizeHandle";
+import { useResizablePane } from "@/hooks/useResizablePane";
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  getSidebarWidthBounds,
+} from "@/lib/pane-limits";
 
 // Reusable password rule component
 const PasswordCheck = ({ label, valid }) => (
@@ -58,6 +67,81 @@ export default function ProfilePage() {
   const [deleteEmailConfirm, setDeleteEmailConfirm] = useState("");
   const [deletePwdConfirm, setDeletePwdConfirm] = useState("");
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [securityInfo, setSecurityInfo] = useState({
+    emailVerified: false,
+    lastLoginAt: null,
+  });
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [devVerifyLink, setDevVerifyLink] = useState("");
+  const [revokingSessions, setRevokingSessions] = useState(false);
+  const {
+    width: sidebarWidth,
+    isDesktop: isSidebarDesktop,
+    isDragging: isResizingSidebar,
+    handleResizeStart: handleSidebarResizeStart,
+    handleResetWidth: handleResetSidebarWidth,
+  } = useResizablePane({
+    storageKey: "chatterly_sidebar_width",
+    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
+    minBreakpoint: 1024,
+    direction: "left",
+    getBounds: getSidebarWidthBounds,
+  });
+
+  const fetchSecurityInfo = async () => {
+    try {
+      const res = await fetch("/api/account/sessions", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.security) setSecurityInfo(data.security);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSendVerification = async () => {
+    setError("");
+    setSuccess("");
+    setDevVerifyLink("");
+    setSendingVerify(true);
+    try {
+      const res = await fetch("/api/auth/verify-email", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSuccess(data.message || "Verification email processed.");
+        if (data.devVerifyUrl) setDevVerifyLink(data.devVerifyUrl);
+        if (data.alreadyVerified) {
+          setSecurityInfo((prev) => ({ ...prev, emailVerified: true }));
+        }
+      } else {
+        setError(data.message || "Could not send verification email.");
+      }
+    } catch {
+      setError("Network error while sending verification link.");
+    } finally {
+      setSendingVerify(false);
+    }
+  };
+
+  const handleRevokeSessions = async () => {
+    setError("");
+    setSuccess("");
+    setRevokingSessions(true);
+    try {
+      const res = await fetch("/api/account/sessions", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSuccess(data.message || "All other sessions signed out.");
+      } else {
+        setError(data.message || "Could not revoke sessions.");
+      }
+    } catch {
+      setError("Failed to revoke sessions.");
+    } finally {
+      setRevokingSessions(false);
+    }
+  };
 
   const handleExportAccountData = () => {
     window.location.href = "/api/account/export";
@@ -120,6 +204,13 @@ export default function ProfilePage() {
 
   useEffect(() => {
     fetchProfile();
+    fetchSecurityInfo();
+    if (typeof window !== "undefined") {
+      const q = new URLSearchParams(window.location.search).get("verified");
+      if (q === "1") setSuccess("Email verified successfully!");
+      else if (q === "expired") setError("Verification link expired. Request a new one below.");
+      else if (q === "invalid") setError("Invalid email verification link.");
+    }
   }, []);
   useEffect(() => {
     const checkAuth = async () => {
@@ -308,6 +399,7 @@ return (
 
       {/* ─── SIDEBAR ─── */}
       <div
+        style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
         className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
         } lg:translate-x-0`}
@@ -334,10 +426,22 @@ return (
             <LogOut size={15} /> Logout
           </button>
         </div>
+        {isSidebarDesktop && (
+          <ResizeHandle
+            side="right"
+            active={isResizingSidebar}
+            onMouseDown={handleSidebarResizeStart}
+            onTouchStart={handleSidebarResizeStart}
+            onDoubleClick={handleResetSidebarWidth}
+          />
+        )}
       </div>
 
       {/* ─── MAIN ─── */}
-      <div className="lg:ml-60 flex flex-col flex-1">
+      <div
+        style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+        className="lg:ml-60 flex flex-col flex-1"
+      >
 
         {/* Header */}
         <header className="bg-[#F3EDE1]/90 backdrop-blur-md border-b border-[#D6CFBF] px-5 py-3.5 sticky top-0 z-20 flex items-center justify-between">
@@ -540,6 +644,72 @@ return (
                 </button>
               </form>
             )}
+          </div>
+
+          {/* Security & Email Verification */}
+          <div className="bg-[#FDFAF5] border border-[#D6CFBF] rounded-xl p-6 md:p-8 mt-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="serif text-[1.1rem] text-[#1C1F1A] flex items-center gap-2 mb-0.5">
+                  {securityInfo.emailVerified ? (
+                    <ShieldCheck size={16} className="text-[#4CAF6A]" />
+                  ) : (
+                    <ShieldAlert size={16} className="text-[#B8860B]" />
+                  )}
+                  Security & Verification
+                </h2>
+                <p className="text-xs text-[#7A7568]">
+                  {securityInfo.lastLoginAt
+                    ? `Last login: ${new Date(securityInfo.lastLoginAt).toLocaleString()}`
+                    : "Manage email verification and active login sessions."}
+                </p>
+              </div>
+              <span
+                className={`text-[11px] font-medium px-2.5 py-1 rounded-full border ${
+                  securityInfo.emailVerified
+                    ? "bg-[#EDF2EC] text-[#3A4A3A] border-[#B8C7B4]"
+                    : "bg-[#FFF8E7] text-[#8A6500] border-[#E8D599]"
+                }`}
+              >
+                {securityInfo.emailVerified ? "Email Verified" : "Unverified Email"}
+              </span>
+            </div>
+
+            {!securityInfo.emailVerified && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={handleSendVerification}
+                  disabled={sendingVerify}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3A4A3A] text-[#FDFAF5] text-xs font-medium border-none cursor-pointer hover:bg-[#1C1F1A] disabled:opacity-50"
+                >
+                  {sendingVerify ? "Sending Link…" : "Verify Email Address"}
+                </button>
+                {devVerifyLink && (
+                  <p className="text-xs text-[#5C6B5C] break-all">
+                    Dev verification link:{" "}
+                    <a href={devVerifyLink} className="underline text-[#3A4A3A]">
+                      {devVerifyLink}
+                    </a>
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-[#E8E2D6] flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[#7A7568]">
+                Lost a device or shared a browser? Invalidate all active tokens elsewhere.
+              </p>
+              <button
+                type="button"
+                onClick={handleRevokeSessions}
+                disabled={revokingSessions}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EDE7DA] text-[#1C1F1A] border border-[#D6CFBF] text-xs font-medium cursor-pointer hover:bg-[#E2DBCC] disabled:opacity-50"
+              >
+                <SignOutIcon size={12} />
+                {revokingSessions ? "Signing out…" : "Sign out all other devices"}
+              </button>
+            </div>
           </div>
 
           {/* Blocked users management */}

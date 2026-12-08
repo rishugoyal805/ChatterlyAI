@@ -12,9 +12,15 @@ export default function NotificationBell({ onFriendAccepted }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [busyId, setBusyId] = useState(null);
   const panelRef = useRef(null);
+  const lastFetchedAtRef = useRef(0);
   const router = useRouter();
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastFetchedAtRef.current < 15000) {
+      return;
+    }
+    lastFetchedAtRef.current = now;
     try {
       const res = await fetch("/api/notifications", { cache: "no-store" });
       if (!res.ok) return;
@@ -30,16 +36,20 @@ export default function NotificationBell({ onFriendAccepted }) {
   };
 
   useEffect(() => {
-    fetchNotifications();
+    fetchNotifications(true);
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
         fetchNotifications();
       }
-    }, 5000);
-    window.addEventListener("focus", fetchNotifications);
+    }, 45000);
+    const onFocus = () => fetchNotifications();
+    const onManualRefresh = () => fetchNotifications(true);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("chatterly-refresh-notifications", onManualRefresh);
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", fetchNotifications);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("chatterly-refresh-notifications", onManualRefresh);
     };
   }, []);
 

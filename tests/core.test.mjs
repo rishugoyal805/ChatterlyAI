@@ -19,6 +19,17 @@ import {
   extractSocketHttpOrigin,
   getInternalSecretHeaders,
 } from "../lib/internal-auth.js";
+import { calculateSm2NextState } from "../lib/sm2.js";
+import {
+  tokenizeForRag,
+  rankRelevantChunks,
+  formatDocumentContextForPrompt,
+} from "../lib/study-doc-rag.js";
+import {
+  getSidebarWidthBounds,
+  getStudyRoomWidthBounds,
+  clampPaneWidth,
+} from "../lib/pane-limits.js";
 
 test("normalizeEmail trims and lowercases strings", () => {
   assert.equal(normalizeEmail("  User@Example.COM "), "user@example.com");
@@ -120,10 +131,12 @@ test("ensureIndexes creates expected indexes and tolerates individual warnings",
   };
 
   const results = await ensureIndexes(mockDb);
-  assert.equal(results.length, 12);
+  assert.equal(results.length, 20);
   assert.ok(created.some((entry) => entry.name === "users" && entry.options.unique));
   assert.ok(created.some((entry) => entry.name === "chatboxes"));
   assert.ok(created.some((entry) => entry.name === "bookmarks"));
+  assert.ok(created.some((entry) => entry.name === "study_doc_chunks"));
+  assert.ok(created.some((entry) => entry.name === "study_decks"));
   assert.ok(created.some((entry) => entry.name === "password_resets" && entry.options.expireAfterSeconds === 0));
   assert.ok(
     results.some((r) => r.collection === "notifications" && r.status === "warning")
@@ -243,4 +256,55 @@ test("extractSocketHttpOrigin strips namespace paths and getInternalSecretHeader
     if (prevSecret === undefined) delete process.env.INTERNAL_API_SECRET;
     else process.env.INTERNAL_API_SECRET = prevSecret;
   }
+});
+
+test("calculateSm2NextState advances intervals on good/easy and resets on again", () => {
+  const now = new Date("2026-12-08T10:00:00Z");
+  const firstGood = calculateSm2NextState({}, "good", now);
+  assert.equal(firstGood.repetitions, 1);
+  assert.equal(firstGood.intervalDays, 1);
+
+  const secondGood = calculateSm2NextState(firstGood, "good", now);
+  assert.equal(secondGood.repetitions, 2);
+  assert.equal(secondGood.intervalDays, 6);
+
+  const thirdEasy = calculateSm2NextState(secondGood, "easy", now);
+  assert.equal(thirdEasy.repetitions, 3);
+  assert.ok(thirdEasy.intervalDays >= 15);
+
+  const lapsed = calculateSm2NextState(thirdEasy, "again", now);
+  assert.equal(lapsed.repetitions, 0);
+  assert.equal(lapsed.intervalDays, 1);
+});
+
+test("rankRelevantChunks retrieves matching PDF pages and formats citations cleanly", () => {
+  const chunks = [
+    { fileName: "OS_Notes.pdf", pageNumber: 1, text: "Course syllabus and grading breakdown." },
+    { fileName: "OS_Notes.pdf", pageNumber: 4, text: "Deadlock prevention avoids circular wait, hold and wait, and mutual exclusion." },
+    { fileName: "OS_Notes.pdf", pageNumber: 9, text: "Virtual memory paging uses page tables and TLB hits." },
+  ];
+
+  assert.ok(tokenizeForRag("What is deadlock prevention?").includes("deadlock"));
+  const top = rankRelevantChunks(chunks, "Explain deadlock circular wait", 2);
+  assert.equal(top[0].pageNumber, 4);
+
+  const promptBlock = formatDocumentContextForPrompt(top);
+  assert.ok(promptBlock.includes("[Source: OS_Notes.pdf · p.4]"));
+});
+
+test("pane limit bounds scale cleanly across screen widths and clamp safely", () => {
+  const laptopSidebar = getSidebarWidthBounds(1024);
+  assert.equal(laptopSidebar.min, 200);
+  assert.equal(laptopSidebar.max, 307);
+
+  const ultrawideSidebar = getSidebarWidthBounds(2560);
+  assert.equal(ultrawideSidebar.max, 420);
+
+  const roomLaptop = getStudyRoomWidthBounds(1280, 240);
+  assert.equal(roomLaptop.min, 300);
+  assert.ok(roomLaptop.max <= 650);
+
+  assert.equal(clampPaneWidth(120, laptopSidebar), 200);
+  assert.equal(clampPaneWidth(999, laptopSidebar), 307);
+  assert.equal(clampPaneWidth(260, laptopSidebar), 260);
 });

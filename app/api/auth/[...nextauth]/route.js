@@ -44,6 +44,7 @@ export const authOptions = {
           id: user._id.toString(),
           email: user.email,
           name: user.name || "",
+          tokenVersion: user.tokenVersion ?? 0,
         };
       },
     }),
@@ -66,6 +67,9 @@ export const authOptions = {
             email: normalizeEmail(user.email),
             name: user.name || "",
             createdAt: new Date(),
+            lastLoginAt: new Date(),
+            emailVerified: true,
+            tokenVersion: 0,
             password: "",
             nickname: "",
             chats_arr: [],
@@ -73,8 +77,14 @@ export const authOptions = {
           });
 
           user.id = newUser.insertedId.toString();
+          user.tokenVersion = 0;
         } else {
           user.id = existingUser._id.toString();
+          user.tokenVersion = existingUser.tokenVersion ?? 0;
+          await db.collection("users").updateOne(
+            { _id: existingUser._id },
+            { $set: { lastLoginAt: new Date(), emailVerified: true } }
+          );
         }
 
         return true;
@@ -85,12 +95,16 @@ export const authOptions = {
     },
 
     async jwt({ token, user }) {
-      if (user) token.id = user.id;
+      if (user) {
+        token.id = user.id;
+        token.tokenVersion = user.tokenVersion ?? 0;
+      }
       return token;
     },
 
     async session({ session, token }) {
       session.user.id = token.id;
+      session.user.tokenVersion = token.tokenVersion ?? 0;
       return session;
     },
 

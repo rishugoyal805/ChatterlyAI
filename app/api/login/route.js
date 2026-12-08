@@ -43,8 +43,17 @@ export async function POST(req) {
       );
     }
 
+    await db.collection("users").updateOne(
+      { _id: user._id },
+      { $set: { lastLoginAt: new Date() } }
+    );
+
     const token = jwt.sign(
-      { id: user._id, email: user.email },
+      {
+        id: user._id,
+        email: user.email,
+        tokenVersion: user.tokenVersion ?? 0,
+      },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );

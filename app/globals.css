@@ -226,11 +226,16 @@ html.dark .bg-\[\#E8E2D6\] {
 }
 
 /* Alert & status banners */
-html.dark .bg-\[\#FBF4DC\] {
+html.dark .bg-\[\#FBF4DC\],
+html.dark .bg-\[\#FFF8E7\] {
   background-color: #2a2513 !important;
   border-color: #594d21 !important;
 }
-html.dark .text-\[\#7A6A1A\] {
+html.dark .border-\[\#E8D599\] {
+  border-color: #594d21 !important;
+}
+html.dark .text-\[\#7A6A1A\],
+html.dark .text-\[\#8A6500\] {
   color: #e9d27a !important;
 }
 html.dark .bg-\[\#FCEAEA\],
@@ -442,6 +447,10 @@ html.dark .md-table th {
   border-color: #343d32 !important;
 }
 html.dark .md-table td {
+  border-color: #343d32 !important;
+}
+html.dark .nav-blur {
+  background: rgba(19, 23, 18, 0.88) !important;
   border-color: #343d32 !important;
 }
 html.dark .md-table tr:nth-child(even) td {

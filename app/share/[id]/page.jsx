@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { Lock, ArrowLeft, Sparkles } from "lucide-react";
+import { Lock, ArrowLeft, Sparkles, Flag } from "lucide-react";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import ThemeToggle from "@/components/ThemeToggle";
+import { toast } from "sonner";
 
 export default function PublicSharedChatPage() {
   const params = useParams();
@@ -13,6 +14,31 @@ export default function PublicSharedChatPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [reporting, setReporting] = useState(false);
+  const [reported, setReported] = useState(false);
+
+  const handleReportAbuse = async () => {
+    if (!id || reporting || reported) return;
+    setReporting(true);
+    try {
+      const res = await fetch(`/api/public-chat/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "User flagged shared content" }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setReported(true);
+        toast.success(json.message || "Report submitted.");
+      } else {
+        toast.error(json.error || "Could not submit report.");
+      }
+    } catch {
+      toast.error("Failed to submit report.");
+    } finally {
+      setReporting(false);
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -54,6 +80,18 @@ export default function PublicSharedChatPage() {
           </span>
         </div>
         <div className="flex items-center gap-2.5">
+          {!error && !loading && (
+            <button
+              type="button"
+              onClick={handleReportAbuse}
+              disabled={reporting || reported}
+              className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border border-[#D6CFBF] bg-[#FDFAF5] text-[#7A7568] hover:text-[#B94040] hover:border-[#F5CACA] cursor-pointer disabled:opacity-60"
+              title="Report inappropriate shared content"
+            >
+              <Flag size={12} />
+              {reported ? "Reported" : reporting ? "Reporting…" : "Report"}
+            </button>
+          )}
           <ThemeToggle />
           <Link
             href="/login"

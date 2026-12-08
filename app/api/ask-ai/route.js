@@ -10,6 +10,10 @@ import {
   getAgenticBackendUrl,
   getInternalSecretHeaders,
 } from "@/lib/internal-auth";
+import {
+  formatDocumentContextForPrompt,
+  rankRelevantChunks,
+} from "@/lib/study-doc-rag";
 import { ObjectId } from "mongodb";
 
 export async function GET(req) {
@@ -117,6 +121,37 @@ export async function POST(req) {
       ? buildConversationHistory(body.history, { currentPrompt: promptText })
       : [];
 
+    // Retrieve relevant uploaded study PDF/note chunks (zero paid vector DB)
+    let finalMessage = rawMessage;
+    if (isValidObjectId(convoId)) {
+      const docChunks = await db
+        .collection("study_doc_chunks")
+        .find({ convoId })
+        .limit(250)
+        .toArray();
+      if (docChunks.length > 0) {
+        const topChunks = rankRelevantChunks(docChunks, promptText, 4);
+        const docPromptBlock = formatDocumentContextForPrompt(topChunks);
+        if (docPromptBlock) {
+          finalMessage = `${docPromptBlock}\n\nUSER QUESTION:\n${finalMessage}`;
+        }
+      }
+    }
+
+    const crewMode = body?.crewMode;
+    if (crewMode === "debate") {
+      finalMessage =
+        "[MULTI-AGENT DEBATE MODE]\nAnalyze the user's question from two distinct expert perspectives and then synthesize a final recommendation. Format clearly using Markdown headings:\n" +
+        "### Perspective A — Architect / Strategist\n(2-4 concise points)\n\n" +
+        "### Perspective B — Reviewer / Critic\n(2-4 concise counter-points or risks)\n\n" +
+        "### Final Synthesis\n(Balanced conclusion & concrete recommendation)\n\n" +
+        finalMessage;
+    } else if (crewMode === "interview") {
+      finalMessage =
+        "[MOCK INTERVIEW COACH MODE]\nConduct an interactive technical/behavioral interview. Evaluate the user's last response if provided (strengths + gaps), then ask ONE focused follow-up interview question. Keep feedback structured and encouraging.\n\n" +
+        finalMessage;
+    }
+
     const user_context = buildUserContextPayload({
       name: body?.user_context?.name || user.name || user.email,
       preferredMode: body?.user_context?.preferred_mode || "General",
@@ -134,7 +169,7 @@ export async function POST(req) {
 
     const upstreamPayload = {
       user_id: user.email,
-      message: rawMessage,
+      message: finalMessage,
       conversation_id: convoId,
       history: normalizedHistory,
       user_context,

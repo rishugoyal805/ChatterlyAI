@@ -15,7 +15,7 @@ import axios from "axios";
 export async function POST(req) {
   try {
     const { chatId, newName } = await req.json();
-    if (!isValidObjectId(chatId) || !newName || typeof newName !== "string") {
+    if (!isValidObjectId(chatId) || !newName || typeof newName !== "string" || !newName.trim()) {
       return NextResponse.json(
         { error: "Missing or invalid fields" },
         { status: 400 }
@@ -52,6 +52,7 @@ export async function POST(req) {
         `${aiSocketUrl}/emit-chat-rename`,
         {
           chatId,
+          convoId: chat.convoId ? chat.convoId.toString() : undefined,
           newName: newName.trim(),
         },
         { headers: getInternalSecretHeaders() }

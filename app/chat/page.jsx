@@ -35,9 +35,12 @@ import {
   BarChart2,
   Archive,
   ArchiveRestore,
+  LayoutPanelLeft,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
+import InChatSearchBar from "@/components/InChatSearchBar";
+import StudyRoomPanel from "@/components/chat/StudyRoomPanel";
 import AddFriendModal from "@/components/chat/AddFriendModal";
 import AddMemberModal from "@/components/chat/AddMemberModal";
 import DeleteChatModal from "@/components/chat/DeleteChatModal";
@@ -59,6 +62,14 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { useResizablePane } from "@/hooks/useResizablePane";
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  STUDY_ROOM_DEFAULT_WIDTH,
+  getSidebarWidthBounds,
+  getStudyRoomWidthBounds,
+} from "@/lib/pane-limits";
+import ResizeHandle from "@/components/ResizeHandle";
 import { FaCopy } from "react-icons/fa";
 import { MdDelete } from "react-icons/md";
 import { RiEditLine } from "react-icons/ri";
@@ -105,7 +116,43 @@ function ChatPageInner() {
   );
   const [earlierMessageIds, setEarlierMessageIds] = useState([]);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [showInChatSearch, setShowInChatSearch] = useState(false);
+  const [inChatQuery, setInChatQuery] = useState("");
+  const [activeMatchPos, setActiveMatchPos] = useState(0);
+  const inChatSearchInputRef = useRef(null);
+  const [catchupSummary, setCatchupSummary] = useState(null);
+  const [loadingCatchup, setLoadingCatchup] = useState(false);
+  const [showStudyRoom, setShowStudyRoom] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const lastBgSyncRef = useRef(0);
   const suppressAutoScrollRef = useRef(false);
+  const {
+    width: sidebarWidth,
+    isDesktop: isSidebarDesktop,
+    isDragging: isResizingSidebar,
+    handleResizeStart: handleSidebarResizeStart,
+    handleResetWidth: handleResetSidebarWidth,
+  } = useResizablePane({
+    storageKey: "chatterly_sidebar_width",
+    defaultWidth: SIDEBAR_DEFAULT_WIDTH,
+    minBreakpoint: 1024,
+    direction: "left",
+    getBounds: getSidebarWidthBounds,
+  });
+  const {
+    width: studyRoomWidth,
+    isDesktop: isStudyRoomDesktop,
+    isDragging: isResizingStudyRoom,
+    handleResizeStart: handleStudyRoomResizeStart,
+    handleResetWidth: handleResetStudyRoomWidth,
+  } = useResizablePane({
+    storageKey: "chatterly_study_room_width",
+    defaultWidth: STUDY_ROOM_DEFAULT_WIDTH,
+    minBreakpoint: 768,
+    direction: "right",
+    getBounds: (vw) => getStudyRoomWidthBounds(vw, sidebarWidth),
+    deps: [sidebarWidth],
+  });
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
@@ -178,9 +225,17 @@ function ChatPageInner() {
 
   // ✅ Get email from localStorage
   useEffect(() => {
-    const fetchSession = async () => {
+    const fetchSessionAndAuth = async () => {
       const session = await getSession();
-      if (session?.user?.email) {
+      if (!session || !session.user) {
+        router.push("/login");
+        return;
+      }
+      setUser({
+        name: session.user.name || "",
+        image: session.user.image || "",
+      });
+      if (session.user.email) {
         setUserEmail(session.user.email);
         localStorage.setItem("email", session.user.email);
       } else {
@@ -192,7 +247,7 @@ function ChatPageInner() {
         ]);
       }
     };
-    fetchSession();
+    fetchSessionAndAuth();
   }, []);
 
   useEffect(() => {
@@ -243,19 +298,7 @@ function ChatPageInner() {
   };
 
   useEffect(() => {
-    const checkAuth = async () => {
-      const session = await getSession();
-      if (!session || !session.user) {
-        router.push("/login");
-        return;
-      } else {
-        setUser({
-          name: session.user.name || "",
-          image: session.user.image || "",
-        });
-      }
-    };
-    checkAuth();
+    // Initial load done in fetchSessionAndAuth above
   }, []);
 
   const fetchFriendRequests = async () => {
@@ -324,13 +367,18 @@ function ChatPageInner() {
   useEffect(() => {
     if (!userEmail) return;
     fetchFriendRequests();
+    const pollMs = socketConnected ? 45000 : 12000;
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
+        lastBgSyncRef.current = Date.now();
         fetchFriendRequests();
         refreshFriendsList(userEmail);
       }
-    }, 4000);
+    }, pollMs);
     const onFocus = () => {
+      const now = Date.now();
+      if (now - lastBgSyncRef.current < 15000) return;
+      lastBgSyncRef.current = now;
       fetchFriendRequests();
       refreshFriendsList(userEmail);
     };
@@ -339,11 +387,17 @@ function ChatPageInner() {
       clearInterval(interval);
       window.removeEventListener("focus", onFocus);
     };
-  }, [userEmail]);
+  }, [userEmail, socketConnected]);
 
   useEffect(() => {
     if (!chatboxId || !userEmail) {
       setTypingUsers([]);
+      return;
+    }
+
+    // When Socket.IO is connected, typing, messages, read receipts, polls & pins arrive push-based.
+    // Only poll as a lightweight fallback while Socket.IO is disconnected.
+    if (socketConnected) {
       return;
     }
 
@@ -373,7 +427,7 @@ function ChatPageInner() {
         ) {
           const cbData = await cbRes.json();
           setPinnedMessage(cbData?.chatbox?.pinnedMessage || null);
-          const ids = cbData?.chatbox?.messages || [];
+          const ids = (cbData?.chatbox?.messages || []).slice(-40);
           if (ids.length > 0) {
             const mRes = await fetch("/api/get-messages", {
               method: "POST",
@@ -460,9 +514,9 @@ function ChatPageInner() {
       }
     };
 
-    const interval = setInterval(pollTypingAndReceipts, 4000);
+    const interval = setInterval(pollTypingAndReceipts, 5000);
     return () => clearInterval(interval);
-  }, [chatboxId, userEmail]);
+  }, [chatboxId, userEmail, socketConnected]);
 
   const notifyTyping = (isTyping) => {
     if (!chatboxId || !userEmail) return;
@@ -621,14 +675,19 @@ function ChatPageInner() {
       socket.current = createAuthenticatedSocket("chat");
 
       const handleConnect = () => {
+        setSocketConnected(true);
         socket.current?.emit("online-room", userEmail);
         socket.current?.emit("request-online-users");
         if (activeChatboxIdRef.current) {
           socket.current?.emit("join-chat-room", activeChatboxIdRef.current);
         }
       };
+      const handleDisconnect = () => {
+        setSocketConnected(false);
+      };
 
       socket.current.on("connect", handleConnect);
+      socket.current.on("disconnect", handleDisconnect);
       if (socket.current.connected) {
         handleConnect();
       }
@@ -847,6 +906,7 @@ function ChatPageInner() {
 
     return () => {
       socket.current?.off("connect");
+      socket.current?.off("disconnect");
       socket.current?.off("receive-message");
       socket.current?.off("message-deleted");
       socket.current?.off("message-edited");
@@ -1238,6 +1298,10 @@ function ChatPageInner() {
         f.chatbox_id === friend.chatbox_id ? { ...f, unreadCount: 0 } : f
       )
     );
+    setCatchupSummary(null);
+    if ((friend.unreadCount || 0) >= 3) {
+      fetchChatCatchup(friend.chatbox_id, Math.min(30, friend.unreadCount + 5));
+    }
     fetch("/api/mark-read", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1252,6 +1316,60 @@ function ChatPageInner() {
       .catch(() => {});
   };
   // Voice input is handled via useVoiceInput hook
+
+  const fetchChatCatchup = async (roomIdArg = chatboxId, count = 20) => {
+    const target = roomIdArg || chatboxId;
+    if (!target || loadingCatchup) return;
+    setLoadingCatchup(true);
+    try {
+      const res = await fetch("/api/chat-catchup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: target, count }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.summary) {
+        const bullets = Array.isArray(data.summary.bullets) && data.summary.bullets.length > 0
+          ? data.summary.bullets
+          : ["No recent text messages to summarize."];
+        setCatchupSummary({
+          bullets,
+          decisions: Array.isArray(data.summary.decisions) ? data.summary.decisions : [],
+          openQuestions: Array.isArray(data.summary.openQuestions)
+            ? data.summary.openQuestions
+            : [],
+        });
+      } else {
+        toast.error(data?.error || "Could not summarize messages.");
+      }
+    } catch {
+      toast.error("Could not generate catch-up summary.");
+    } finally {
+      setLoadingCatchup(false);
+    }
+  };
+
+  const inChatMatches = inChatQuery.trim()
+    ? messages.reduce((acc, m, i) => {
+        if (
+          !m.deleted &&
+          String(m.text || "")
+            .toLowerCase()
+            .includes(inChatQuery.trim().toLowerCase())
+        ) {
+          acc.push(i);
+        }
+        return acc;
+      }, [])
+    : [];
+
+  useEffect(() => {
+    if (inChatMatches.length === 0) return;
+    const clampedIdx = Math.min(activeMatchPos, inChatMatches.length - 1);
+    const targetIdx = inChatMatches[clampedIdx];
+    const el = document.querySelector(`[data-chat-msg-idx="${targetIdx}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [inChatQuery, activeMatchPos, inChatMatches.length]);
 
   const handleLoadOlderMessages = async () => {
     if (!chatboxId || earlierMessageIds.length === 0 || loadingOlderMessages) {
@@ -1506,7 +1624,7 @@ function ChatPageInner() {
     }
   };
 
-  const handleCreatePoll = async ({ question, options }) => {
+  const handleCreatePoll = async ({ question, options, allowMultiple = false }) => {
     if (!chatboxId) return;
     setIsCreatingPoll(true);
     inFlightMutationsRef.current += 1;
@@ -1515,7 +1633,7 @@ function ChatPageInner() {
       const res = await fetch("/api/polls", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chatboxId, question, options }),
+        body: JSON.stringify({ chatboxId, question, options, allowMultiple }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -2016,7 +2134,7 @@ function ChatPageInner() {
   }, [isSidebarOpen]);
 
 return (
-    <div className="min-h-screen flex flex-col bg-[#F3EDE1] relative">
+    <div className="h-screen overflow-hidden flex flex-col bg-[#F3EDE1] relative">
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,400;1,9..144,300&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500&display=swap');
         * { box-sizing: border-box; }
@@ -2091,6 +2209,7 @@ return (
       {/* ─── SIDEBAR ─── */}
       <div
         ref={sidebarRef}
+        style={isSidebarDesktop ? { width: `${sidebarWidth}px` } : undefined}
         className={`fixed left-0 top-0 h-full w-60 bg-[#FDFAF5] border-r border-[#D6CFBF] z-50 flex flex-col transition-transform duration-300 ${
           isSidebarOpen ? "translate-x-0" : "-translate-x-full"
         } lg:translate-x-0`}
@@ -2330,10 +2449,22 @@ return (
             <LogOut size={15} /> Logout
           </button>
         </div>
+        {isSidebarDesktop && (
+          <ResizeHandle
+            side="right"
+            active={isResizingSidebar}
+            onMouseDown={handleSidebarResizeStart}
+            onTouchStart={handleSidebarResizeStart}
+            onDoubleClick={handleResetSidebarWidth}
+          />
+        )}
       </div>
 
       {/* ─── MAIN ─── */}
-      <div className="flex flex-col flex-1 lg:ml-60">
+      <div
+        style={isSidebarDesktop ? { marginLeft: `${sidebarWidth}px` } : undefined}
+        className="flex flex-col flex-1 min-h-0 overflow-hidden lg:ml-60"
+      >
 
         {/* Header */}
         <header className="bg-[#F3EDE1]/90 backdrop-blur-md border-b border-[#D6CFBF] px-5 py-3.5 sticky top-0 z-20 flex items-center justify-between">
@@ -2376,6 +2507,45 @@ return (
                 >
                   <Users size={13} className="text-[#5C6B5C]" />
                   <span className="hidden md:inline">Members</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowStudyRoom((s) => !s)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${
+                    showStudyRoom
+                      ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                      : "bg-[#FDFAF5] border-[#D6CFBF] text-[#4A4540] hover:bg-[#EDE7DA]"
+                  }`}
+                  title="Open Collaborative Whiteboard, Code Pad & Tasks"
+                >
+                  <LayoutPanelLeft size={13} />
+                  <span className="hidden md:inline">Study Room</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fetchChatCatchup(chatboxId, 20)}
+                  disabled={loadingCatchup}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#EDF2EC] border border-[#B8C7B4] text-xs text-[#3A4A3A] hover:bg-[#DCE7DA] transition cursor-pointer disabled:opacity-50"
+                  title="AI Catch-Up summary of recent messages"
+                >
+                  <Sparkles size={12} />
+                  <span className="hidden sm:inline">{loadingCatchup ? "Summarizing…" : "Catch Up"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInChatSearch((prev) => !prev);
+                    setActiveMatchPos(0);
+                    setTimeout(() => inChatSearchInputRef.current?.focus(), 60);
+                  }}
+                  className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
+                    showInChatSearch
+                      ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
+                      : "bg-[#FDFAF5] border-[#D6CFBF] text-[#7A7568] hover:text-[#1C1F1A]"
+                  }`}
+                  title="Find in this chat"
+                >
+                  <Search size={13} />
                 </button>
               </>
             )}
@@ -2425,8 +2595,77 @@ return (
         </header>
 
         {/* ─── CHAT BODY ─── */}
-        <main className="flex-1 relative overflow-hidden">
-          <div className="h-full flex flex-col">
+        <main className="flex-1 relative overflow-hidden flex min-h-0">
+          <div className="h-full flex-1 flex flex-col min-w-0 min-h-0">
+            <InChatSearchBar
+              open={showInChatSearch}
+              query={inChatQuery}
+              onQueryChange={(val) => {
+                setInChatQuery(val);
+                setActiveMatchPos(0);
+              }}
+              matchCount={inChatMatches.length}
+              activeMatchIdx={
+                inChatMatches.length > 0
+                  ? Math.min(activeMatchPos, inChatMatches.length - 1)
+                  : 0
+              }
+              onPrev={() =>
+                setActiveMatchPos((p) =>
+                  inChatMatches.length
+                    ? (p - 1 + inChatMatches.length) % inChatMatches.length
+                    : 0
+                )
+              }
+              onNext={() =>
+                setActiveMatchPos((p) =>
+                  inChatMatches.length ? (p + 1) % inChatMatches.length : 0
+                )
+              }
+              onClose={() => {
+                setShowInChatSearch(false);
+                setInChatQuery("");
+              }}
+              inputRef={inChatSearchInputRef}
+            />
+            {loadingCatchup && (
+              <div className="mx-4 mt-2 px-3 py-2 rounded-xl bg-[#EDF2EC] border border-[#B8C7B4] text-xs text-[#3A4A3A] flex-shrink-0">
+                Summarizing recent messages…
+              </div>
+            )}
+            {catchupSummary && (
+              <div className="mx-4 mt-2 p-3 rounded-xl bg-[#EDF2EC] border border-[#B8C7B4] text-xs space-y-1.5 flex-shrink-0 shadow-sm z-10 max-h-44 overflow-y-auto">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#3A4A3A] flex items-center gap-1.5">
+                    <Sparkles size={12} /> Catch-Up Summary
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCatchupSummary(null)}
+                    className="p-0.5 bg-transparent border-none text-[#7A7568] hover:text-[#1C1F1A] cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                {Array.isArray(catchupSummary.bullets) && catchupSummary.bullets.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 text-[#1C1F1A]">
+                    {catchupSummary.bullets.map((b, i) => (
+                      <li key={i}>{b}</li>
+                    ))}
+                  </ul>
+                )}
+                {Array.isArray(catchupSummary.decisions) && catchupSummary.decisions.length > 0 && (
+                  <p className="text-[11px] text-[#3A4A3A]">
+                    <strong>Decisions:</strong> {catchupSummary.decisions.join(" · ")}
+                  </p>
+                )}
+                {Array.isArray(catchupSummary.openQuestions) && catchupSummary.openQuestions.length > 0 && (
+                  <p className="text-[11px] text-[#5C6B5C]">
+                    <strong>Open Questions:</strong> {catchupSummary.openQuestions.join(" · ")}
+                  </p>
+                )}
+              </div>
+            )}
             {friendRequests.length > 0 && messages.length > 0 && (
               <div className="mx-4 mt-3 p-3 rounded-xl bg-[#FDFAF5] border border-[#D6CFBF] flex flex-wrap items-center justify-between gap-2 shadow-sm">
                 <div className="min-w-0">
@@ -2479,7 +2718,7 @@ return (
                 const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                 setShowJumpToBottom(distFromBottom > 220);
               }}
-              className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4 pb-36"
+              className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4"
             >
               {earlierMessageIds.length > 0 && (
                 <div className="flex justify-center">
@@ -2553,13 +2792,20 @@ return (
                       <div className="flex-1 h-px bg-[#5C6B5C]/40" />
                     </div>
                   )}
-                <div className={`flex ${isMe ? "justify-end" : "justify-start"}`}>
+                <div
+                  data-chat-msg-idx={idx}
+                  className={`flex ${isMe ? "justify-end" : "justify-start"}`}
+                >
                   <div className={`px-4 py-3 break-words max-w-[80vw] md:max-w-md ${
                     isMe
                       ? "bubble-me"
                       : isAi
                         ? "bg-[#EDF2EC] text-[#1C1F1A] rounded-[14px_14px_14px_4px] border border-[#B8C7B4]"
                         : "bubble-friend"
+                  } ${
+                    inChatMatches[activeMatchPos] === idx
+                      ? "ring-2 ring-[#5C6B5C] ring-offset-2"
+                      : ""
                   }`}>
 
                     {msg.forwarded && (
@@ -2612,9 +2858,14 @@ return (
                       )}
                       {msg.poll && Array.isArray(msg.poll.options) && (
                         <div className="mt-2.5 p-2.5 rounded-xl bg-[#F3EDE1]/85 border border-[#D6CFBF] text-[#1C1F1A] space-y-1.5 min-w-[210px]">
-                          <p className="text-xs font-semibold flex items-center gap-1.5">
-                            <BarChart2 size={12} className="text-[#3A4A3A]" /> {msg.poll.question}
-                          </p>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold flex items-center gap-1.5">
+                              <BarChart2 size={12} className="text-[#3A4A3A]" /> {msg.poll.question}
+                            </p>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#EDE7DA] text-[#5C6B5C] flex-shrink-0">
+                              {msg.poll.allowMultiple ? "Multi" : "Single"}
+                            </span>
+                          </div>
                           {(() => {
                             const totalVotes = msg.poll.options.reduce(
                               (sum, o) => sum + (o.votes?.length || 0),
@@ -2823,7 +3074,7 @@ return (
             )}
 
             {/* ─── INPUT BAR ─── */}
-            <div className="fixed bottom-0 left-0 right-0 lg:ml-60 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-40">
+            <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-20">
               <div className="max-w-4xl mx-auto">
                 {replyingTo && (
                   <div className="mb-2 px-3 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] flex items-center justify-between gap-2 text-xs overflow-hidden">
@@ -2950,6 +3201,21 @@ return (
               </div>
             </div>
           </div>
+          {chatboxId && (
+            <StudyRoomPanel
+              open={showStudyRoom}
+              chatboxId={chatboxId}
+              socketRef={socket}
+              desktopWidth={isStudyRoomDesktop ? studyRoomWidth : null}
+              isResizing={isResizingStudyRoom}
+              onResizeStart={handleStudyRoomResizeStart}
+              onResetWidth={handleResetStudyRoomWidth}
+              onClose={() => setShowStudyRoom(false)}
+              onAskAiWithContext={(contextPrompt) => {
+                requestAiMention({ prompt: contextPrompt });
+              }}
+            />
+          )}
         </main>
       </div>
 
