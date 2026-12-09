@@ -32,6 +32,7 @@ export default function StudyRoomPanel({
   onResetWidth = null,
   onClose,
   onAskAiWithContext,
+  prefillCode = null,
 }) {
   const [tab, setTab] = useState("board"); // "board" | "code" | "tasks"
   const [penColor, setPenColor] = useState("#1C1F1A");
@@ -92,6 +93,18 @@ export default function StudyRoomPanel({
       loadTasks();
     }
   }, [open, chatboxId]);
+
+  useEffect(() => {
+    if (!prefillCode?.seq || !prefillCode?.text) return;
+    setTab("code");
+    setSharedCode(prefillCode.text);
+    socketRef?.current?.emit("study-room-sync", {
+      roomId: chatboxId,
+      type: "code",
+      code: prefillCode.text,
+      lang: codeLang,
+    });
+  }, [prefillCode?.seq]);
 
   useEffect(() => {
     const sock = socketRef?.current;

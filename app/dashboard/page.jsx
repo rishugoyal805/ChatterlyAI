@@ -25,6 +25,7 @@ import {
   Tag,
   PanelLeftClose,
   PanelLeftOpen,
+  Flame,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -37,6 +38,7 @@ import ActivityChart from "@/components/dashboard/ActivityChart";
 import StudyMasteryPanel from "@/components/dashboard/StudyMasteryPanel";
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
+import MobileBottomNav from "@/components/MobileBottomNav";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import { copyToClipboard } from "@/lib/clipboard";
 
@@ -480,71 +482,7 @@ return (
                 <div className="w-8 h-8 rounded-full overflow-hidden border border-[#D6CFBF] cursor-pointer">
                   {user?.image ? (
                     <img src={user.image} alt="User" className="w-full h-full object-cover" />
-                  ) : activeTab === "notes" ? (
-              <div className="space-y-3">
-                {bookmarks.length === 0 && (
-                  <p className="text-sm text-[#C4BDB0] py-4">
-                    No saved notes yet. Click Save on any message in AI Chatbot or Friend Chat!
-                  </p>
-                )}
-                {bookmarks.map((note) => (
-                  <div
-                    key={note._id}
-                    className="p-4 rounded-xl bg-[#FDFAF5] border border-[#E8E2D6] space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#1C1F1A] truncate">
-                          {note.title} · <span className="font-normal text-[#7A7568]">{note.senderLabel}</span>
-                        </p>
-                        <p className="text-[11px] text-[#A09B92]">
-                          {new Date(note.createdAt).toLocaleString()}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const ok = await copyToClipboard(note.text);
-                            if (ok) toast.success("Copied note!");
-                          }}
-                          className="p-1.5 rounded-md bg-[#F3EDE1] text-[#4A4540] border-none cursor-pointer hover:bg-[#EDE7DA]"
-                          title="Copy"
-                        >
-                          <Copy size={12} />
-                        </button>
-                        {note.contextId && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              router.push(
-                                note.source === "ai"
-                                  ? `/ask-doubt?convoId=${note.contextId}`
-                                  : `/chat?chatboxId=${note.contextId}`
-                              )
-                            }
-                            className="px-2.5 py-1 rounded-md bg-[#3A4A3A] text-[#FDFAF5] text-[11px] border-none cursor-pointer"
-                          >
-                            Open
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveBookmark(note._id)}
-                          className="p-1.5 rounded-md bg-[#FCEAEA] text-[#B94040] border-none cursor-pointer"
-                          title="Remove"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-xs text-[#4A4540] whitespace-pre-wrap line-clamp-4">
-                      {note.text}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            ) : (
+                  ) : (
                     <div className="w-full h-full bg-[#3A4A3A] flex items-center justify-center">
                       <User size={14} className="text-[#F3EDE1]" />
                     </div>
@@ -557,13 +495,77 @@ return (
           {/* Content */}
           <main className="flex-1 px-5 py-8 max-w-3xl w-full">
 
-            {/* Welcome */}
-            <div className="mb-8">
-              <h2 className="serif text-[1.9rem] md:text-[2.3rem] leading-tight tracking-tight text-[#1C1F1A] mb-1">
-                Welcome back{user?.name?.trim() ? `, ${user.name}` : ""}.
-              </h2>
-              <p className="text-sm text-[#A09B92]">Pick up where you left off.</p>
+            {/* Welcome + Study Streak */}
+            <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="serif text-[1.9rem] md:text-[2.3rem] leading-tight tracking-tight text-[#1C1F1A] mb-1">
+                  Welcome back{user?.name?.trim() ? `, ${user.name}` : ""}.
+                </h2>
+                <p className="text-sm text-[#A09B92]">Pick up where you left off.</p>
+              </div>
+              {analytics && (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#EDF2EC] border border-[#B8C7B4] text-xs font-medium text-[#3A4A3A]">
+                  <Flame size={13} className="text-[#D97706]" />
+                  <span>
+                    {analytics.studyStreak > 0
+                      ? `${analytics.studyStreak}-day streak`
+                      : "Start your streak today"}
+                  </span>
+                </div>
+              )}
             </div>
+
+            {/* Continue Where You Left Off Strip */}
+            {(aiChats.some((c) => !c.archived) || friends.some((f) => !f.archived)) && (
+              <div className="mb-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(() => {
+                  const latestAi = aiChats.find((c) => !c.archived);
+                  const latestFriend =
+                    friends.find((f) => !f.archived && (f.unreadCount || 0) > 0) ||
+                    friends.find((f) => !f.archived);
+                  return (
+                    <>
+                      {latestAi && (
+                        <button
+                          type="button"
+                          onClick={() => router.push(`/ask-doubt?convoId=${latestAi.convoId}`)}
+                          className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#FDFAF5] border border-[#D6CFBF] hover:border-[#7A8F6F] hover:bg-[#EDE7DA]/60 text-left cursor-pointer transition-all duration-150"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[10px] uppercase tracking-wider text-[#5C6B5C] font-semibold">
+                              Resume AI Doubt
+                            </p>
+                            <p className="text-xs font-medium text-[#1C1F1A] truncate mt-0.5">
+                              {latestAi.name || "Untitled Chat"}
+                            </p>
+                          </div>
+                          <ChevronRight size={15} className="text-[#A09B92] flex-shrink-0" />
+                        </button>
+                      )}
+                      {latestFriend && (
+                        <button
+                          type="button"
+                          onClick={() => router.push(`/chat?chatboxId=${latestFriend.chatbox_id}`)}
+                          className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#FDFAF5] border border-[#D6CFBF] hover:border-[#7A8F6F] hover:bg-[#EDE7DA]/60 text-left cursor-pointer transition-all duration-150"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[10px] uppercase tracking-wider text-[#5C6B5C] font-semibold">
+                              {latestFriend.unreadCount > 0
+                                ? `${latestFriend.unreadCount} unread message(s)`
+                                : "Recent Friend Chat"}
+                            </p>
+                            <p className="text-xs font-medium text-[#1C1F1A] truncate mt-0.5">
+                              {latestFriend.name || latestFriend.email}
+                            </p>
+                          </div>
+                          <ChevronRight size={15} className="text-[#A09B92] flex-shrink-0" />
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
 
             {/* Quick-action cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-10">
@@ -907,6 +909,7 @@ return (
               </div>
             )}
           </main>
+          <MobileBottomNav active="dashboard" />
         </div>
       </div>
       <GlobalSearchModal />

@@ -21,7 +21,9 @@ export async function POST(req) {
       .collection("chats")
       .findOne({ convoId: origConvoObjId });
 
-    if (!origChat || !isChatOwner(origChat, user._id)) {
+    const isOwner = origChat ? isChatOwner(origChat, user._id) : false;
+    const isPublicShare = Boolean(origChat?.isPublic);
+    if (!origChat || (!isOwner && !isPublicShare)) {
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     }
 
@@ -100,7 +102,9 @@ export async function POST(req) {
       createdAt: new Date(),
     });
 
-    const branchName = `${(origChat.name || "Chat").slice(0, 60)} (Branch)`;
+    const branchName = isOwner
+      ? `${(origChat.name || "Chat").slice(0, 60)} (Branch)`
+      : `${(origChat.name || "Shared Study Chat").slice(0, 60)} (Copy)`;
     const now = new Date();
     const newChatDoc = {
       name: branchName,

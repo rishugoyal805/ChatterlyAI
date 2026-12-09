@@ -38,6 +38,7 @@ import {
   LayoutPanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
+  Code2,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
@@ -72,6 +73,7 @@ import {
 } from "@/lib/pane-limits";
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
+import MobileBottomNav from "@/components/MobileBottomNav";
 import { FaCopy } from "react-icons/fa";
 import { MdDelete } from "react-icons/md";
 import { RiEditLine } from "react-icons/ri";
@@ -125,6 +127,7 @@ function ChatPageInner() {
   const [catchupSummary, setCatchupSummary] = useState(null);
   const [loadingCatchup, setLoadingCatchup] = useState(false);
   const [showStudyRoom, setShowStudyRoom] = useState(false);
+  const [studyRoomPrefill, setStudyRoomPrefill] = useState(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const lastBgSyncRef = useRef(0);
   const suppressAutoScrollRef = useRef(false);
@@ -2737,15 +2740,17 @@ return (
           <div className="flex items-center gap-2">
             {chatboxId && selectedFriend && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setShowGroupDrawer(true)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#4A4540] hover:bg-[#EDE7DA] transition cursor-pointer"
-                  title="View members & group controls"
-                >
-                  <Users size={13} className="text-[#5C6B5C]" />
-                  <span className="hidden md:inline">Members</span>
-                </button>
+                {selectedFriend.isGroup && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGroupDrawer(true)}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FDFAF5] border border-[#D6CFBF] text-xs text-[#4A4540] hover:bg-[#EDE7DA] transition cursor-pointer"
+                    title="View members & group controls"
+                  >
+                    <Users size={13} className="text-[#5C6B5C]" />
+                    <span className="hidden md:inline">Members</span>
+                  </button>
+                )}
                 {!selectedFriend.isBlocked && (
                   <button
                     type="button"
@@ -3175,6 +3180,38 @@ return (
                         {speakingMsgId === String(msg._id || msg.text) ? <VolumeX size={11} /> : <Volume2 size={11} />}
                         {speakingMsgId === String(msg._id || msg.text) ? "Stop" : "Listen"}
                       </button>
+                      {!isAi && !selectedFriend?.isBlocked && msg.text && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const snippet = String(msg.text).trim().slice(0, 260);
+                              setInput(`@ai Explain this clearly: "${snippet}"`);
+                              inputRef.current?.focus();
+                            }}
+                            className="msg-action"
+                            title="Ask @AI to explain this message"
+                          >
+                            <Sparkles size={11} /> Ask @AI
+                          </button>
+                          {String(msg.text).length > 25 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const raw = String(msg.text);
+                                const codeMatch = raw.match(/```[\w]*\r?\n([\s\S]*?)```/);
+                                const snippet = codeMatch?.[1]?.trim() || raw;
+                                setStudyRoomPrefill({ text: snippet, seq: Date.now() });
+                                setShowStudyRoom(true);
+                              }}
+                              className="msg-action"
+                              title="Open snippet in collaborative Study Room Code Pad"
+                            >
+                              <Code2 size={11} /> Code Pad
+                            </button>
+                          )}
+                        </>
+                      )}
                       {msg._id && !String(msg._id).startsWith("temp-") && (
                         <>
                           <button
@@ -3490,12 +3527,14 @@ return (
               onResizeStart={handleStudyRoomResizeStart}
               onResetWidth={handleResetStudyRoomWidth}
               onClose={() => setShowStudyRoom(false)}
+              prefillCode={studyRoomPrefill}
               onAskAiWithContext={(contextPrompt) => {
                 requestAiMention({ prompt: contextPrompt });
               }}
             />
           )}
         </main>
+        {!chatboxId && <MobileBottomNav active="chat" />}
       </div>
 
       <DeleteChatModal

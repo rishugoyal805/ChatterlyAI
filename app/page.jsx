@@ -17,6 +17,7 @@ import { IoShieldCheckmarkOutline } from "react-icons/io5";
 import { FiGithub, FiLinkedin } from "react-icons/fi";
 import { RiImageAiFill } from "react-icons/ri";
 import Link from "next/link";
+import { getSession } from "next-auth/react";
 import ThemeToggle from "@/components/ThemeToggle";
 
 const features = [
@@ -90,6 +91,15 @@ export default function LandingPage() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+  const [hasSession, setHasSession] = useState(false);
+
+  useEffect(() => {
+    getSession()
+      .then((s) => {
+        if (s?.user) setHasSession(true);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     try {
@@ -191,18 +201,29 @@ export default function LandingPage() {
           {/* Desktop */}
           <div className="hidden md:flex items-center gap-2">
             <ThemeToggle />
-            <Link
-              href="/login"
-              className="nav-link-item text-sm text-[#7A7568] px-3 py-2 rounded-md transition-colors no-underline"
-            >
-              Login
-            </Link>
-            <Link
-              href="/signup"
-              className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm px-4 py-2 rounded-md transition-colors no-underline flex items-center gap-1.5"
-            >
-              Sign up <ChevronRight size={13} />
-            </Link>
+            {hasSession ? (
+              <Link
+                href="/dashboard"
+                className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm px-4 py-2 rounded-md transition-colors no-underline flex items-center gap-1.5"
+              >
+                Go to Dashboard <ChevronRight size={13} />
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  className="nav-link-item text-sm text-[#7A7568] px-3 py-2 rounded-md transition-colors no-underline"
+                >
+                  Login
+                </Link>
+                <Link
+                  href="/signup"
+                  className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm px-4 py-2 rounded-md transition-colors no-underline flex items-center gap-1.5"
+                >
+                  Sign up <ChevronRight size={13} />
+                </Link>
+              </>
+            )}
             <button
               className="icon-btn hidden lg:flex w-8 h-8 items-center justify-center border border-[#D6CFBF] rounded-md text-[#7A7568] transition-colors bg-transparent cursor-pointer"
               onClick={() => setIsSidebarOpen((p) => !p)}
@@ -227,18 +248,33 @@ export default function LandingPage() {
         {/* Mobile menu */}
         {isMenuOpen && (
           <div className="md:hidden bg-[#FDFAF5] border-t border-[#D6CFBF] px-5 py-3 flex flex-col gap-2">
-            <Link
-              href="/login"
-              className="text-sm text-[#7A7568] py-2 text-center no-underline"
-            >
-              Login
-            </Link>
-            <Link
-              href="/signup"
-              className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm py-2.5 rounded-md text-center no-underline"
-            >
-              Sign up
-            </Link>
+            <div className="flex items-center justify-between py-1">
+              <span className="text-xs text-[#7A7568]">Theme</span>
+              <ThemeToggle />
+            </div>
+            {hasSession ? (
+              <Link
+                href="/dashboard"
+                className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm py-2.5 rounded-md text-center no-underline"
+              >
+                Go to Dashboard
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  className="text-sm text-[#7A7568] py-2 text-center no-underline"
+                >
+                  Login
+                </Link>
+                <Link
+                  href="/signup"
+                  className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm py-2.5 rounded-md text-center no-underline"
+                >
+                  Sign up
+                </Link>
+              </>
+            )}
           </div>
         )}
       </nav>
@@ -303,10 +339,10 @@ export default function LandingPage() {
               {/* CTAs */}
               <div className="anim-3 flex flex-wrap gap-3 mb-12">
                 <Link
-                  href="/signup"
+                  href={hasSession ? "/dashboard" : "/signup"}
                   className="btn-solid bg-[#1C1F1A] text-[#F3EDE1] text-sm font-medium px-6 py-3 rounded-lg transition-colors no-underline flex items-center gap-2"
                 >
-                  Get started <ChevronRight size={14} />
+                  {hasSession ? "Open Dashboard" : "Get started"} <ChevronRight size={14} />
                 </Link>
                 {isMobile && (
                   <a

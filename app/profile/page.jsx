@@ -32,6 +32,7 @@ import GlobalSearchModal from "@/components/GlobalSearchModal";
 import ThemeToggle from "@/components/ThemeToggle";
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
+import MobileBottomNav from "@/components/MobileBottomNav";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 
 // Reusable password rule component
@@ -837,6 +838,7 @@ return (
             </div>
           </div>
         </main>
+        <MobileBottomNav active="profile" />
       </div>
       <GlobalSearchModal />
     </div>

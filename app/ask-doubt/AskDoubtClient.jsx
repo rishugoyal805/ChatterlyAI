@@ -45,6 +45,8 @@ import {
   SlidersHorizontal,
   Bot,
   Check,
+  Brain,
+  Share2,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
@@ -151,6 +153,10 @@ export default function AskDoubtClient() {
   const [reusingDocId, setReusingDocId] = useState(null);
   const [openComposerMenu, setOpenComposerMenu] = useState(null); // null | "mode" | "coach"
   const composerMenuRef = useRef(null);
+  const [showHeaderExportMenu, setShowHeaderExportMenu] = useState(false);
+  const headerExportMenuRef = useRef(null);
+  const [savedFlashcardIds, setSavedFlashcardIds] = useState(new Set());
+  const skipNextConvoFetchRef = useRef(null);
   const {
     sidebarWidth,
     collapsed: sidebarCollapsed,
@@ -162,15 +168,18 @@ export default function AskDoubtClient() {
   } = useSidebarLayout();
 
   useEffect(() => {
-    if (!openComposerMenu) return;
+    if (!openComposerMenu && !showHeaderExportMenu) return;
     const onOutside = (e) => {
       if (composerMenuRef.current && !composerMenuRef.current.contains(e.target)) {
         setOpenComposerMenu(null);
       }
+      if (headerExportMenuRef.current && !headerExportMenuRef.current.contains(e.target)) {
+        setShowHeaderExportMenu(false);
+      }
     };
     document.addEventListener("mousedown", onOutside);
     return () => document.removeEventListener("mousedown", onOutside);
-  }, [openComposerMenu]);
+  }, [openComposerMenu, showHeaderExportMenu]);
 
   const AI_MODES = [
     { id: "general", label: "General", prefix: "" },
@@ -180,10 +189,10 @@ export default function AskDoubtClient() {
   ];
 
   const STARTER_PROMPTS = [
-    { title: "Explain a concept", text: "Explain how WebSockets work step by step with a simple analogy." },
-    { title: "Review or debug code", text: "What are the best ways to avoid race conditions in React async effects?" },
-    { title: "Summarize notes", text: "Summarize the key differences between SQL and MongoDB in bullet points." },
-    { title: "Generate an image", text: "/img A calm sunlit botanical studio desk with a notebook and coffee" },
+    { title: "Explain step-by-step", mode: "tutor", text: "Explain how WebSockets work step by step with a simple analogy." },
+    { title: "DSA dry run", mode: "code", text: "Walk through Kadane's algorithm with a dry run on [-2, 1, -3, 4, -1, 2, 1, -5, 4]." },
+    { title: "Exam revision sheet", mode: "summary", text: "Create a crisp exam cheat-sheet comparing SQL vs MongoDB with pros, cons, and use cases." },
+    { title: "Generate diagram / visual", mode: "general", text: "/img A calm sunlit botanical studio desk with a notebook and coffee" },
   ];
 
   const REACTION_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉"];
@@ -582,12 +591,13 @@ export default function AskDoubtClient() {
   const fetchAiResponseWithStreaming = async (
     promptText,
     tempAiId,
-    historyMessages = messages
+    historyMessages = messages,
+    targetConvoId = convoId
   ) => {
     const controller = new AbortController();
     aiAbortRef.current = controller;
 
-    const activeChat = user_ai_chats.find((c) => c.convoId === convoId);
+    const activeChat = user_ai_chats.find((c) => c.convoId === targetConvoId);
     const activeMode = allAiModes.find((m) => m.id === aiMode);
     const history = buildConversationHistory(historyMessages, {
       currentPrompt: promptText,
@@ -597,7 +607,7 @@ export default function AskDoubtClient() {
       preferredMode: activeMode?.label || "General",
       chatTitle:
         activeChat?.name ||
-        (convoId === "Temporary Chat" ? "Temporary Chat" : ""),
+        (targetConvoId === "Temporary Chat" ? "Temporary Chat" : ""),
       tags: Array.isArray(activeChat?.tags) ? activeChat.tags : [],
       recentNotes,
     });
@@ -610,7 +620,7 @@ export default function AskDoubtClient() {
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          convoId: convoId || "Temporary Chat",
+          convoId: targetConvoId || "Temporary Chat",
           promptText,
           message: formatPromptWithMode(promptText),
           crewMode,
@@ -756,6 +766,84 @@ export default function AskDoubtClient() {
     }
   };
 
+  const handleSaveQuickFlashcard = async (msg, msgIdx) => {
+    if (!msg?.text) return;
+    const msgKey = String(msg.id || msgIdx);
+    if (savedFlashcardIds.has(msgKey)) {
+      toast.info("Already added to your Flashcards Deck.");
+      return;
+    }
+
+    let questionFront = "";
+    for (let i = msgIdx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user" && messages[i]?.text) {
+        questionFront = String(messages[i].text).trim();
+        break;
+      }
+    }
+    const activeTitle =
+      user_ai_chats.find((c) => c.convoId === convoId)?.name || "Quick Study Cards";
+    if (!questionFront) {
+      questionFront = `Key concept from ${activeTitle}`;
+    }
+
+    try {
+      const res = await fetch("/api/study-deck", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deckName: activeTitle,
+          convoId: convoId !== "Temporary Chat" ? convoId : null,
+          cards: [
+            {
+              front: questionFront.slice(0, 400),
+              back: String(msg.text).trim().slice(0, 800),
+            },
+          ],
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSavedFlashcardIds((prev) => new Set(prev).add(msgKey));
+        try {
+          sessionStorage.removeItem("chatterly_deck_due_cache");
+          window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
+        } catch {}
+        toast.success(
+          data.added > 0
+            ? "Added to SM-2 Flashcards Deck!"
+            : "This flashcard is already in your deck."
+        );
+      } else {
+        toast.error(data.message || "Could not save flashcard.");
+      }
+    } catch {
+      toast.error("Failed to save flashcard.");
+    }
+  };
+
+  const ensureSavedConvoId = async ({ preserveMessages = true } = {}) => {
+    if (convoId && convoId !== "Temporary Chat") return convoId;
+    const res = await fetch("/api/create-new-chat", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || !data?.convoId) {
+      throw new Error(data?.message || "Could not create saved chat.");
+    }
+    if (preserveMessages) {
+      skipNextConvoFetchRef.current = data.convoId;
+    }
+    setUser_ai_chats((prevChats) => {
+      if (prevChats.some((c) => c.convoId === data.convoId)) return prevChats;
+      const pinned = prevChats.filter((chat) => chat.priority === "high");
+      const normal = prevChats.filter((chat) => chat.priority !== "high");
+      return [...pinned, data, ...normal];
+    });
+    setSelectedConvoId(data.convoId);
+    socket.current?.emit("join-chat", data.convoId);
+    router.replace(`/ask-doubt?convoId=${data.convoId}`);
+    return data.convoId;
+  };
+
   useEffect(() => {
     fetchUserChats();
   }, []);
@@ -796,6 +884,13 @@ export default function AskDoubtClient() {
       return;
     }
 
+    let activeConvoId = convoId;
+    try {
+      activeConvoId = await ensureSavedConvoId({ preserveMessages: true });
+    } catch {
+      // fallback cleanly if auto-save fails
+    }
+
     // 1️⃣ Show user prompt in chat
     const tempUserId = `temp-${Date.now()}-${Math.random()}`;
     const userMessage = {
@@ -808,7 +903,7 @@ export default function AskDoubtClient() {
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
     socket.current?.emit("send-message", {
-      roomId: convoId,
+      roomId: activeConvoId,
       senderEmail: userEmail,
       text: prompt,
       isImg: false,
@@ -883,7 +978,7 @@ export default function AskDoubtClient() {
       };
       setMessages((prev) => [...prev, aiMessage]);
       socket.current?.emit("send-message", {
-        roomId: convoId,
+        roomId: activeConvoId,
         senderEmail: "AI",
         text: prompt,
         imageUrl: imageUrl,
@@ -895,7 +990,7 @@ export default function AskDoubtClient() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          convoId,
+          convoId: activeConvoId,
           userMessageId,
           aiResponseId,
         }),
@@ -922,6 +1017,10 @@ export default function AskDoubtClient() {
     setNextCursor(null);
     setFailedSendInfo(null);
     if (!convoId || convoId === "Temporary Chat") return;
+    if (skipNextConvoFetchRef.current === convoId) {
+      skipNextConvoFetchRef.current = null;
+      return;
+    }
 
     const fetchConversation = async () => {
       try {
@@ -982,17 +1081,16 @@ export default function AskDoubtClient() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (!convoId || convoId === "Temporary Chat") {
-      toast.error("Please start or open a saved chat before attaching a study document.");
-      return;
-    }
     setUploadingDoc(true);
     try {
+      const targetConvoId = await ensureSavedConvoId({
+        preserveMessages: messages.some((m) => m.role !== "system"),
+      });
       const { fileName, pages } = await extractStudyFilePages(file);
       const res = await fetch("/api/study-docs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ convoId, fileName, pages }),
+        body: JSON.stringify({ convoId: targetConvoId, fileName, pages }),
       });
       const data = await res.json();
       if (res.ok && data.success && data.doc) {
@@ -1204,6 +1302,13 @@ export default function AskDoubtClient() {
       return;
     }
 
+    let activeConvoId = convoId;
+    try {
+      activeConvoId = await ensureSavedConvoId({ preserveMessages: true });
+    } catch {
+      // proceed smoothly even if offline/guest fallback
+    }
+
     // 1️⃣ Capture pre-send history & push user message to UI
     const historySnapshot = messages;
     const currentReply = replyingTo;
@@ -1220,7 +1325,7 @@ export default function AskDoubtClient() {
     setMessages((prev) => [...prev, userMessage]);
     setReplyingTo(null);
     socket.current?.emit("send-message", {
-      roomId: convoId,
+      roomId: activeConvoId,
       senderEmail: userEmail,
       text: input,
       isImg: false,
@@ -1267,7 +1372,8 @@ export default function AskDoubtClient() {
       const aiText = await fetchAiResponseWithStreaming(
         promptWithReply,
         tempAiId,
-        historySnapshot
+        historySnapshot,
+        activeConvoId
       );
 
       setLoading(false);
@@ -1295,7 +1401,7 @@ export default function AskDoubtClient() {
         );
       }
       socket.current?.emit("send-message", {
-        roomId: convoId,
+        roomId: activeConvoId,
         id: aiResponseId,
         messageId: aiResponseId,
         senderEmail: "AI",
@@ -1309,7 +1415,7 @@ export default function AskDoubtClient() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          convoId,
+          convoId: activeConvoId,
           userMessageId,
           aiResponseId,
         }),
@@ -1319,7 +1425,7 @@ export default function AskDoubtClient() {
       await fetch("/api/update-last-modified", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ convoId }),
+        body: JSON.stringify({ convoId: activeConvoId }),
       });
 
       if (historySnapshot.length <= 2) {
@@ -2725,21 +2831,6 @@ return (
                 {convoId != "Temporary Chat" && (
                   <>
                     <button
-                      onClick={handleExportMarkdown}
-                      title="Export as Markdown"
-                      className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-2.5 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
-                    >
-                      <Download size={14} />
-                      <span className="hidden md:inline text-xs">.md</span>
-                    </button>
-                    <button
-                      onClick={handleExportPrintPdf}
-                      title="Print / Save as PDF"
-                      className="hidden sm:flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-2.5 py-1.5 text-xs text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
-                    >
-                      PDF
-                    </button>
-                    <button
                       type="button"
                       onClick={() => setShowStudyTools(true)}
                       title="Quiz & Flashcards"
@@ -2748,13 +2839,66 @@ return (
                       <GraduationCap size={14} />
                       <span className="hidden md:inline text-xs font-medium">Study</span>
                     </button>
-                    <button
-                      onClick={() => setShowShare(true)}
-                      className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-3 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] transition-colors bg-transparent cursor-pointer"
-                    >
-                      <Share size={14} />
-                      <span className="hidden sm:inline text-sm">Share</span>
-                    </button>
+
+                    <div className="relative" ref={headerExportMenuRef}>
+                      <button
+                        type="button"
+                        onClick={() => setShowHeaderExportMenu((prev) => !prev)}
+                        className="flex items-center gap-1.5 border border-[#D6CFBF] rounded-lg px-2.5 py-1.5 text-sm text-[#7A7568] hover:bg-[#EDE7DA] hover:text-[#1C1F1A] transition-colors bg-[#FDFAF5] cursor-pointer"
+                        title="Share or export conversation"
+                      >
+                        <Share2 size={14} />
+                        <span className="hidden sm:inline text-xs font-medium">Share</span>
+                        <ChevronDown
+                          size={12}
+                          className={`transition-transform ${showHeaderExportMenu ? "rotate-180" : ""}`}
+                        />
+                      </button>
+
+                      <AnimatePresence>
+                        {showHeaderExportMenu && (
+                          <motion.div
+                            key="header-export-menu"
+                            initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                            transition={{ duration: 0.15, ease: "easeOut" }}
+                            className="ctx-menu absolute right-0 top-full mt-1.5 z-40 !w-44 p-1"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderExportMenu(false);
+                                setShowShare(true);
+                              }}
+                              className="ctx-btn rounded-md"
+                            >
+                              <Share size={13} /> Share with friend
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderExportMenu(false);
+                                handleExportMarkdown();
+                              }}
+                              className="ctx-btn rounded-md"
+                            >
+                              <Download size={13} /> Export Markdown
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderExportMenu(false);
+                                handleExportPrintPdf();
+                              }}
+                              className="ctx-btn rounded-md"
+                            >
+                              <FileText size={13} /> Print / Save PDF
+                            </button>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
                   </>
                 )}
                 <ThemeToggle />
@@ -2897,6 +3041,7 @@ return (
                             key={tpl.title}
                             type="button"
                             onClick={() => {
+                              if (tpl.mode) setAiMode(tpl.mode);
                               setInput(tpl.text);
                               inputRef.current?.focus();
                             }}
@@ -3037,6 +3182,19 @@ return (
                                       title="Regenerate answer"
                                     >
                                       <RefreshCw size={11} /> Regenerate
+                                    </button>
+                                  )}
+                                  {msg.role !== "user" && !msg.isImg && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveQuickFlashcard(msg, index)}
+                                      className="msg-action"
+                                      title="Save Q&A to SM-2 Flashcards Deck"
+                                    >
+                                      <Brain size={11} />
+                                      {savedFlashcardIds.has(String(msg.id || index))
+                                        ? "Card saved"
+                                        : "Make card"}
                                     </button>
                                   )}
                                   <button

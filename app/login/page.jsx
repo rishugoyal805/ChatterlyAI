@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import ThemeToggle from "@/components/ThemeToggle";
+import { sanitizeCallbackUrl } from "@/lib/nav-utils";
 
-export default function LoginPage() {
+function LoginContent() {
   const [formData, setFormData] = useState({
     email: "",
     password: "",
@@ -17,21 +18,15 @@ export default function LoginPage() {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [error, setError] = useState("");
   const router = useRouter();
-  const [agreed, setAgreed] = useState(false);
+  const searchParams = useSearchParams();
+  const safeCallbackUrl = sanitizeCallbackUrl(searchParams.get("callbackUrl"));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
-
-    if (!agreed) {
-      setError("You must agree to the Terms of Use and Privacy Policy.");
-      setIsEmailLoading(false);
-      return;
-    }
     setIsEmailLoading(true);
 
     try {
-      // Use NextAuth credentials sign-in (no UI change)
       const res = await signIn("credentials", {
         redirect: false,
         email: formData.email,
@@ -45,9 +40,8 @@ export default function LoginPage() {
       if (res?.error) {
         setError(res.error || "Login failed");
       } else {
-        // success
         await new Promise((r) => setTimeout(r, 300));
-        router.replace("/dashboard");
+        router.replace(safeCallbackUrl);
       }
     } catch (err) {
       console.error("SignIn error:", err);
@@ -59,8 +53,7 @@ export default function LoginPage() {
 
   const handleGoogleLogin = () => {
     setIsGoogleLoading(true);
-    // Single call, fixed callback URL
-    signIn("google", { callbackUrl: `${window.location.origin}/dashboard` });
+    signIn("google", { callbackUrl: `${window.location.origin}${safeCallbackUrl}` });
   };
 
   const handleChange = (e) => {
@@ -389,23 +382,6 @@ return (
                 </div>
               </div>
 
-              {/* Terms */}
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={agreed}
-                  onChange={e => setAgreed(e.target.checked)}
-                  required
-                  className="mt-0.5 rounded border-[#D6CFBF] accent-[#5C6B5C]"
-                />
-                <span className="text-xs text-[#7A7568] leading-relaxed">
-                  I agree to the{" "}
-                  <a href="/terms" className="link-sage text-[#5C6B5C] transition-colors no-underline">Terms of Use</a>
-                  {" "}and{" "}
-                  <a href="/privacy-policy" className="link-sage text-[#5C6B5C] transition-colors no-underline">Privacy Policy</a>
-                </span>
-              </label>
-
               <button
                 type="submit"
                 disabled={isEmailLoading}
@@ -418,6 +394,13 @@ return (
                   </span>
                 ) : "Sign in"}
               </button>
+
+              <p className="text-[11px] text-[#7A7568] text-center leading-relaxed">
+                By signing in, you agree to our{" "}
+                <a href="/terms" className="link-sage text-[#5C6B5C] transition-colors no-underline">Terms of Use</a>
+                {" "}and{" "}
+                <a href="/privacy-policy" className="link-sage text-[#5C6B5C] transition-colors no-underline">Privacy Policy</a>.
+              </p>
             </form>
 
             {/* Sign up link */}
@@ -431,5 +414,19 @@ return (
         </div>
       </div>
     </>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#F3EDE1] flex items-center justify-center text-sm text-[#7A7568]">
+          Loading…
+        </div>
+      }
+    >
+      <LoginContent />
+    </Suspense>
   );
 }
