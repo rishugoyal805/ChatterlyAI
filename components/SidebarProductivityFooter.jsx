@@ -43,7 +43,18 @@ export default function SidebarProductivityFooter({
   const [dueCount, setDueCount] = useState(0);
   const [statusId, setStatusId] = useState("available");
   const [showStatusMenu, setShowStatusMenu] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const footerRef = useRef(null);
+
+  const handleLogoutClick = async () => {
+    if (loggingOut || !onLogout) return;
+    setLoggingOut(true);
+    try {
+      await onLogout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   useEffect(() => {
     if (!showStatusMenu) return;
@@ -261,9 +272,10 @@ export default function SidebarProductivityFooter({
         </Link>
         <button
           type="button"
-          onClick={onLogout}
-          title="Logout"
-          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#A09B92] hover:bg-[#FCEAEA] hover:text-[#B94040] bg-transparent border-none cursor-pointer transition"
+          onClick={handleLogoutClick}
+          disabled={loggingOut}
+          title={loggingOut ? "Signing out…" : "Logout"}
+          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#A09B92] hover:bg-[#FCEAEA] hover:text-[#B94040] bg-transparent border-none cursor-pointer transition disabled:opacity-50"
         >
           <LogOut size={15} />
         </button>
@@ -393,9 +405,10 @@ export default function SidebarProductivityFooter({
 
         <button
           type="button"
-          onClick={onLogout}
-          title="Logout"
-          className="p-1.5 rounded-lg text-[#A09B92] hover:bg-[#FCEAEA] hover:text-[#B94040] bg-transparent border-none cursor-pointer transition flex-shrink-0"
+          onClick={handleLogoutClick}
+          disabled={loggingOut}
+          title={loggingOut ? "Signing out…" : "Logout"}
+          className="p-1.5 rounded-lg text-[#A09B92] hover:bg-[#FCEAEA] hover:text-[#B94040] bg-transparent border-none cursor-pointer transition flex-shrink-0 disabled:opacity-50"
         >
           <LogOut size={14} />
         </button>

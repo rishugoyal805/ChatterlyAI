@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { connectToDatabase } from "@/lib/mongodb";
 import { getAuthenticatedDbUser, isValidObjectId } from "@/lib/auth";
+import { clearSessionCookies } from "@/lib/session-cookies";
 import { ObjectId } from "mongodb";
 import bcrypt from "bcryptjs";
 
@@ -110,7 +112,8 @@ export async function DELETE(req) {
       success: true,
       message: "Account permanently deleted.",
     });
-    response.cookies.delete("auth_token");
+    const cookieStore = await cookies();
+    clearSessionCookies(response, cookieStore, req);
     return response;
   } catch (error) {
     console.error("Delete account error:", error);

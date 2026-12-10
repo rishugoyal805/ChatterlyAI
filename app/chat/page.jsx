@@ -74,6 +74,8 @@ import {
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import MobileBottomNav from "@/components/MobileBottomNav";
+import { performLogout } from "@/lib/client-logout";
+import { createSmoothTextRevealer } from "@/lib/smooth-stream";
 import { FaCopy } from "react-icons/fa";
 import { MdDelete } from "react-icons/md";
 import { RiEditLine } from "react-icons/ri";
@@ -202,6 +204,7 @@ function ChatPageInner() {
   const [reactPickerId, setReactPickerId] = useState(null);
   const [typingUsers, setTypingUsers] = useState([]);
   const [isAiThinking, setIsAiThinking] = useState(false);
+  const [streamingAiMsgId, setStreamingAiMsgId] = useState(null);
   const [showGroupDrawer, setShowGroupDrawer] = useState(false);
   const [forwardTarget, setForwardTarget] = useState(null);
   const [bookmarkedIds, setBookmarkedIds] = useState(new Set());
@@ -1516,8 +1519,24 @@ function ChatPageInner() {
             _id: String(aiMsg._id),
             text: aiMsg.text,
           });
-          setMessages((prev) => [...prev, aiMsg]);
           socket.current?.emit("send-message", aiMsg);
+          const aiMsgIdStr = String(aiMsg._id);
+          setStreamingAiMsgId(aiMsgIdStr);
+          setIsAiThinking(false);
+          setMessages((prev) => [...prev, { ...aiMsg, text: "" }]);
+          const revealer = createSmoothTextRevealer({
+            signal: controller.signal,
+            onUpdate: (partial) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  String(m._id) === aiMsgIdStr ? { ...m, text: partial } : m
+                )
+              );
+            },
+          });
+          revealer.pushTarget(aiMsg.text);
+          await revealer.finish();
+          setStreamingAiMsgId((prev) => (prev === aiMsgIdStr ? null : prev));
         }
       } else {
         toast.error(aiData.error || "AI could not respond.");
@@ -1531,6 +1550,7 @@ function ChatPageInner() {
         aiAbortRef.current = null;
       }
       inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+      setStreamingAiMsgId(null);
       setIsAiThinking(false);
     }
   };
@@ -1538,6 +1558,7 @@ function ChatPageInner() {
   const stopAiGeneration = () => {
     aiAbortRef.current?.abort();
     aiAbortRef.current = null;
+    setStreamingAiMsgId(null);
     setIsAiThinking(false);
     toast.info("Stopped AI response.");
   };
@@ -2174,22 +2195,7 @@ function ChatPageInner() {
 
   // handling the logout of a user
   const handleLogout = async () => {
-    try {
-      const res = await fetch("/api/logout", { method: "POST" });
-
-      if (res.ok) {
-        // Clear LocalStorage
-        localStorage.removeItem("auth_token");
-        localStorage.clear(); // optional: clears all keys
-        sessionStorage.clear();
-        window.location.href = "/login";
-        router.push("/login");
-        // Optional: redirect user
-        // window.location.href = "/login";
-      }
-    } catch (err) {
-      console.error("Logout failed", err);
-    }
+    await performLogout({ socketRef: socket });
   };
 
   useEffect(() => {
@@ -2205,10 +2211,17 @@ function ChatPageInner() {
       suppressAutoScrollRef.current = false;
       return;
     }
+    const container = messagesContainerRef.current;
     if (chatChanged || newMessageAdded) {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    } else if (streamingAiMsgId && container) {
+      const distFromBottom =
+        container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distFromBottom < 140) {
+        container.scrollTop = container.scrollHeight;
+      }
     }
-  }, [messages, chatboxId]);
+  }, [messages, chatboxId, streamingAiMsgId]);
   useEffect(() => {
     const handleClickOutside = (event) => {
       if (
@@ -3099,7 +3112,11 @@ return (
                           </div>
                         </div>
                       ) : (
-                        <MarkdownRenderer content={msg.text} isMe={isMe} />
+                        <MarkdownRenderer
+                          content={msg.text}
+                          isMe={isMe}
+                          streaming={Boolean(streamingAiMsgId && String(msg._id) === streamingAiMsgId)}
+                        />
                       )}
                       {msg.poll && Array.isArray(msg.poll.options) && (
                         <div className="mt-2.5 p-2.5 rounded-xl bg-[#F3EDE1]/85 border border-[#D6CFBF] text-[#1C1F1A] space-y-1.5 min-w-[210px]">

@@ -308,15 +308,17 @@ function preprocessCitations(text, enableCitations) {
     .join("");
 }
 
-export default function MarkdownRenderer({
+const MarkdownRenderer = React.memo(function MarkdownRenderer({
   content,
   isMe = false,
   onCitationClick = null,
+  streaming = false,
 }) {
   const prepared = preprocessCitations(content || "", Boolean(onCitationClick));
 
   return (
-    <ReactMarkdown
+    <div>
+      <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
       components={{
@@ -375,5 +377,14 @@ export default function MarkdownRenderer({
     >
       {prepared}
     </ReactMarkdown>
+      {streaming && content ? (
+        <span
+          aria-hidden="true"
+          className="inline-block w-1.5 h-3.5 mt-0.5 align-middle rounded-sm bg-[#5C6B5C] animate-pulse"
+        />
+      ) : null}
+    </div>
   );
-}
+});
+
+export default MarkdownRenderer;

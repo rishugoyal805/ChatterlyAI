@@ -108,7 +108,13 @@ export const authOptions = {
       return session;
     },
 
-    async redirect({ baseUrl }) {
+    async redirect({ url, baseUrl }) {
+      if (url.startsWith("/")) return `${baseUrl}${url}`;
+      try {
+        if (new URL(url).origin === baseUrl) return url;
+      } catch {
+        // ignore invalid redirect URLs
+      }
       return `${baseUrl}/dashboard`;
     },
   },

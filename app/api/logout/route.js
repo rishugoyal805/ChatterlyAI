@@ -1,23 +1,15 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { clearSessionCookies } from "@/lib/session-cookies";
 
-export async function POST() {
+export async function POST(req) {
   const response = NextResponse.json(
-    { message: "Logged out successfully" },
+    { success: true, message: "Logged out successfully" },
     { status: 200 }
   );
 
   const cookieStore = await cookies();
-
-  // Remove ALL your app cookies here
-  const allCookies = cookieStore.getAll();
-
-  for (const c of allCookies) {
-    response.cookies.set(c.name, "", {
-      expires: new Date(0),
-      path: "/",
-    });
-  }
+  clearSessionCookies(response, cookieStore, req);
 
   return response;
 }

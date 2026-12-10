@@ -1,7 +1,7 @@
 "use client";
 import FallbackLayout from "./FallbackLayout";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 
 import {
   Lightbulb,
@@ -83,12 +83,14 @@ import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
+import { performLogout } from "@/lib/client-logout";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
 import {
   buildConversationHistory,
   buildUserContextPayload,
 } from "@/lib/ai-context";
+import { createSmoothTextRevealer } from "@/lib/smooth-stream";
 
 export default function AskDoubtClient() {
   const searchParams = useSearchParams();
@@ -156,6 +158,7 @@ export default function AskDoubtClient() {
   const [showHeaderExportMenu, setShowHeaderExportMenu] = useState(false);
   const headerExportMenuRef = useRef(null);
   const [savedFlashcardIds, setSavedFlashcardIds] = useState(new Set());
+  const [streamingMsgId, setStreamingMsgId] = useState(null);
   const skipNextConvoFetchRef = useRef(null);
   const {
     sidebarWidth,
@@ -583,6 +586,7 @@ export default function AskDoubtClient() {
   const stopAiGeneration = () => {
     aiAbortRef.current?.abort();
     aiAbortRef.current = null;
+    setStreamingMsgId(null);
     setIsWakingServer(false);
     setLoading(false);
     toast.info("Stopped generating response.");
@@ -638,89 +642,85 @@ export default function AskDoubtClient() {
       throw new Error(errBody?.error || `AI backend returned ${res.status}`);
     }
 
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("text/event-stream") && res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let accumulated = "";
-      let sseBuffer = "";
-      setMessages((prev) => [
-        ...prev,
-        { id: tempAiId, role: "bot", text: "", isImg: false },
-      ]);
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split(/\r?\n/);
-        sseBuffer = lines.pop() ?? "";
-        for (const line of lines) {
-          if (line.startsWith("data:")) {
-            const payload = line.slice(5).trim();
-            if (payload && payload !== "[DONE]") {
-              let piece = payload;
-              try {
-                const parsed = JSON.parse(payload);
-                if (typeof parsed === "string") {
-                  piece = parsed;
-                } else if (parsed && typeof parsed === "object") {
-                  piece =
-                    parsed.token ??
-                    parsed.chunk ??
-                    parsed.delta ??
-                    parsed.text ??
-                    parsed.response ??
-                    "";
+    setStreamingMsgId(tempAiId);
+    const revealer = createSmoothTextRevealer({
+      signal: controller.signal,
+      onUpdate: (partialText) => {
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === tempAiId);
+          if (!exists) {
+            return [...prev, { id: tempAiId, role: "bot", text: partialText, isImg: false }];
+          }
+          return prev.map((m) =>
+            m.id === tempAiId ? { ...m, text: partialText } : m
+          );
+        });
+      },
+    });
+
+    try {
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let accumulated = "";
+        let sseBuffer = "";
+        setMessages((prev) => [
+          ...prev,
+          { id: tempAiId, role: "bot", text: "", isImg: false },
+        ]);
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split(/\r?\n/);
+          sseBuffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (line.startsWith("data:")) {
+              const payload = line.slice(5).trim();
+              if (payload && payload !== "[DONE]") {
+                let piece = payload;
+                try {
+                  const parsed = JSON.parse(payload);
+                  if (typeof parsed === "string") {
+                    piece = parsed;
+                  } else if (parsed && typeof parsed === "object") {
+                    piece =
+                      parsed.token ??
+                      parsed.chunk ??
+                      parsed.delta ??
+                      parsed.text ??
+                      parsed.response ??
+                      "";
+                  }
+                } catch {
+                  // Plain text SSE chunk
                 }
-              } catch {
-                // Plain text SSE chunk
-              }
-              if (piece) {
-                accumulated += piece;
+                if (piece) {
+                  accumulated += piece;
+                  revealer.pushTarget(accumulated);
+                }
               }
             }
           }
         }
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === tempAiId ? { ...m, text: accumulated } : m
-          )
-        );
+        await revealer.finish();
+        return accumulated || "Unexpected response format.";
       }
-      return accumulated || "Unexpected response format.";
-    }
 
-    const data = await res.json();
-    const fullText = data?.response || "Unexpected response format.";
-    const words = fullText.split(/(\s+)/);
-    if (words.length <= 24) {
+      const data = await res.json();
+      const fullText = data?.response || "Unexpected response format.";
       setMessages((prev) => [
         ...prev,
-        { id: tempAiId, role: "bot", text: fullText, isImg: false },
+        { id: tempAiId, role: "bot", text: "", isImg: false },
       ]);
+      revealer.pushTarget(fullText);
+      await revealer.finish();
       return fullText;
+    } finally {
+      revealer.cancel();
+      setStreamingMsgId((prev) => (prev === tempAiId ? null : prev));
     }
-
-    setMessages((prev) => [
-      ...prev,
-      { id: tempAiId, role: "bot", text: "", isImg: false },
-    ]);
-    const chunkSize = Math.max(4, Math.ceil(words.length / 22));
-    for (let i = chunkSize; i <= words.length + chunkSize; i += chunkSize) {
-      if (controller.signal.aborted) {
-        const abortErr = new Error("Aborted");
-        abortErr.name = "AbortError";
-        throw abortErr;
-      }
-      const partial = words.slice(0, i).join("");
-      setMessages((prev) =>
-        prev.map((m) => (m.id === tempAiId ? { ...m, text: partial } : m))
-      );
-      if (i < words.length) {
-        await new Promise((r) => setTimeout(r, 18));
-      }
-    }
-    return fullText;
   };
 
   const handleToggleBookmark = async (msg) => {
@@ -1169,24 +1169,27 @@ export default function AskDoubtClient() {
     }
   };
 
-  const handleOpenCitation = async ({ fileName, pageNumber }) => {
-    if (!convoId || convoId === "Temporary Chat") return;
-    try {
-      const res = await fetch(
-        `/api/study-docs?convoId=${encodeURIComponent(convoId)}&fileName=${encodeURIComponent(
-          fileName
-        )}&page=${pageNumber}`
-      );
-      const data = await res.json();
-      if (res.ok && data.excerpt) {
-        setCitationPreview(data.excerpt);
-      } else {
-        toast.info(`Referenced ${fileName} (page ${pageNumber}).`);
+  const handleOpenCitation = useCallback(
+    async ({ fileName, pageNumber }) => {
+      if (!convoId || convoId === "Temporary Chat") return;
+      try {
+        const res = await fetch(
+          `/api/study-docs?convoId=${encodeURIComponent(convoId)}&fileName=${encodeURIComponent(
+            fileName
+          )}&page=${pageNumber}`
+        );
+        const data = await res.json();
+        if (res.ok && data.excerpt) {
+          setCitationPreview(data.excerpt);
+        } else {
+          toast.info(`Referenced ${fileName} (page ${pageNumber}).`);
+        }
+      } catch {
+        toast.error("Could not load citation excerpt.");
       }
-    } catch {
-      toast.error("Could not load citation excerpt.");
-    }
-  };
+    },
+    [convoId]
+  );
 
   const handleScoreMockInterview = async () => {
     if (messages.length === 0 || scoringInterview) return;
@@ -2238,21 +2241,7 @@ export default function AskDoubtClient() {
 
   // handling the logout of a user
   const handleLogout = async () => {
-    try {
-      const res = await fetch("/api/logout", { method: "POST" });
-
-      if (res.ok) {
-        // Clear LocalStorage
-        localStorage.removeItem("auth_token");
-        localStorage.clear(); // optional: clears all keys
-        sessionStorage.clear();
-        // Optional: redirect user
-        window.location.href = "/login";
-        router.push("/login");
-      }
-    } catch (err) {
-      console.error("Logout failed", err);
-    }
+    await performLogout({ socketRef: socket });
   };
 
   useLayoutEffect(() => {
@@ -2264,10 +2253,17 @@ export default function AskDoubtClient() {
       suppressAutoScrollRef.current = false;
       return;
     }
+    const container = messagesContainerRef.current;
     if (convoChanged || newMessageAdded) {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    } else if (streamingMsgId && container) {
+      const distFromBottom =
+        container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distFromBottom < 140) {
+        container.scrollTop = container.scrollHeight;
+      }
     }
-  }, [messages, convoId]);
+  }, [messages, convoId, streamingMsgId]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -3134,6 +3130,7 @@ return (
                                 content={msg.text}
                                 isMe={msg.role === "user"}
                                 onCitationClick={handleOpenCitation}
+                                streaming={Boolean(streamingMsgId && msg.id === streamingMsgId)}
                               />
                             )}
 
@@ -3148,7 +3145,7 @@ return (
                           </div>
 
                           {/* Message actions */}
-                          {msg.text && (
+                          {msg.text && msg.id !== streamingMsgId && (
                             <div className={`flex gap-3 items-center mt-2 flex-wrap ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
                               {msg.role === "user" && (
                                 <>
@@ -3277,18 +3274,20 @@ return (
                     </div>
                   ))}
 
-                  {loading && (
+                  {(loading || streamingMsgId) && (
                     <div className="flex flex-wrap justify-start items-center gap-3">
-                      <div className="bubble-ai px-4 py-2.5 text-sm text-[#A09B92] flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "0ms" }} />
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "150ms" }} />
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "300ms" }} />
-                        {isWakingServer && (
-                          <span className="text-xs text-[#7A7568] ml-1">
-                            Waking AI server…
-                          </span>
-                        )}
-                      </div>
+                      {!(streamingMsgId && messages.some((m) => m.id === streamingMsgId && m.text)) && (
+                        <div className="bubble-ai px-4 py-2.5 text-sm text-[#A09B92] flex items-center gap-2">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "0ms" }} />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "150ms" }} />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5C6B5C] animate-bounce" style={{ animationDelay: "300ms" }} />
+                          {isWakingServer && (
+                            <span className="text-xs text-[#7A7568] ml-1">
+                              Waking AI server…
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={stopAiGeneration}

@@ -34,6 +34,7 @@ import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
+import { performLogout } from "@/lib/client-logout";
 
 // Reusable password rule component
 const PasswordCheck = ({ label, valid }) => (
@@ -160,9 +161,7 @@ export default function ProfilePage() {
         setError(data.message || "Could not delete account.");
         return;
       }
-      localStorage.clear();
-      sessionStorage.clear();
-      window.location.href = "/";
+      await performLogout({ redirectTo: "/" });
     } catch {
       setError("Failed to delete account.");
     } finally {
@@ -345,22 +344,7 @@ export default function ProfilePage() {
   };
 
   const handleLogout = async () => {
-    try {
-      const res = await fetch("/api/logout", { method: "POST" });
-
-      if (res.ok) {
-        // Clear LocalStorage
-        localStorage.removeItem("auth_token");
-        localStorage.clear(); // optional: clears all keys
-        sessionStorage.clear();
-        window.location.href = "/login";
-        router.push("/login");
-        // Optional: redirect user
-        // window.location.href = "/login";
-      }
-    } catch (err) {
-      console.error("Logout failed", err);
-    }
+    await performLogout();
   };
 
 return (

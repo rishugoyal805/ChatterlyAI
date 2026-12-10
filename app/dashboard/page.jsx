@@ -41,6 +41,7 @@ import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import { copyToClipboard } from "@/lib/clipboard";
+import { performLogout } from "@/lib/client-logout";
 
 export default function Dashboard() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -205,20 +206,7 @@ export default function Dashboard() {
 
   // handling the logout of a user
   const handleLogout = async () => {
-    try {
-      const res = await fetch("/api/logout", { method: "POST" });
-
-      if (res.ok) {
-        // Clear LocalStorage
-        localStorage.removeItem("auth_token");
-        localStorage.clear(); // optional: clears all keys
-        sessionStorage.clear();
-        window.location.href = "/login";
-        router.push("/login");
-      }
-    } catch (err) {
-      console.error("Logout failed", err);
-    }
+    await performLogout();
   };
   useEffect(() => {
     const handleClickOutside = (event) => {
