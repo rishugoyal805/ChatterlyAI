@@ -177,7 +177,7 @@ function CodeBlock({ className, children, inline, isMe }) {
         className={`font-mono text-[0.82em] px-1.5 py-0.5 rounded ${
           isMe
             ? "bg-[#FDFAF5]/15 text-[#F3EDE1]"
-            : "bg-[#EDE7DA] text-[#1C1F1A]"
+            : "chatterly-inline-code bg-[#EDE7DA] text-[#1C1F1A]"
         }`}
       >
         {children}
@@ -317,7 +317,7 @@ const MarkdownRenderer = React.memo(function MarkdownRenderer({
   const prepared = preprocessCitations(content || "", Boolean(onCitationClick));
 
   return (
-    <div>
+    <div className={isMe ? "chatterly-markdown chatterly-markdown-me" : "chatterly-markdown"}>
       <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
