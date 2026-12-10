@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { playNotificationChime } from "@/lib/browser-notify";
+import { cachedFetchJson, invalidateClientCache } from "@/lib/client-cache";
 
 const STATUS_OPTIONS = [
   { id: "available", label: "Available", dot: "#4CAF6A" },
@@ -135,35 +136,26 @@ export default function SidebarProductivityFooter({
     return () => clearInterval(id);
   }, [running, phase]);
 
-  // Fetch SM-2 due flashcard count with 60s sessionStorage cache
+  // Fetch SM-2 due flashcard count via shared persistent cache
   useEffect(() => {
     const loadDue = async (force = false) => {
       try {
-        if (!force) {
-          const cached = sessionStorage.getItem("chatterly_deck_due_cache");
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Date.now() - parsed.ts < 60000) {
-              setDueCount(parsed.due || 0);
-              return;
-            }
-          }
-        }
-        const res = await fetch("/api/study-deck");
-        if (!res.ok) return;
-        const data = await res.json();
-        const due = Number(data?.stats?.due || 0);
-        setDueCount(due);
-        sessionStorage.setItem(
-          "chatterly_deck_due_cache",
-          JSON.stringify({ due, ts: Date.now() })
-        );
+        const { data } = await cachedFetchJson("study_deck", "/api/study-deck", {
+          force,
+          onRevalidated: (freshData) => {
+            setDueCount(Number(freshData?.stats?.due || 0));
+          },
+        });
+        setDueCount(Number(data?.stats?.due || 0));
       } catch {
         // ignore
       }
     };
-    loadDue();
-    const onDeckUpdate = () => loadDue(true);
+    loadDue(false);
+    const onDeckUpdate = () => {
+      invalidateClientCache("study_deck", { emitEvent: false });
+      loadDue(true);
+    };
     window.addEventListener("chatterly-deck-updated", onDeckUpdate);
     return () => window.removeEventListener("chatterly-deck-updated", onDeckUpdate);
   }, []);

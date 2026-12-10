@@ -84,6 +84,13 @@ import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import { performLogout } from "@/lib/client-logout";
+import {
+  cachedFetchJson,
+  getCachedUserIdentity,
+  invalidateClientCache,
+  setCachedUserIdentity,
+  setUiHintCookie,
+} from "@/lib/client-cache";
 import { toast } from "sonner";
 import { copyToClipboard } from "@/lib/clipboard";
 import {
@@ -400,18 +407,33 @@ export default function AskDoubtClient() {
   }, [menuOpenId]);
 
   useEffect(() => {
+    setUiHintCookie({ lastRoute: "/ask-doubt" });
+    const cachedUser = getCachedUserIdentity();
+    if (cachedUser?.email) {
+      setUser({
+        name: cachedUser.name || "",
+        image: cachedUser.image || "",
+      });
+      setUserEmail(cachedUser.email);
+    }
+
     const fetchSessionAndAuth = async () => {
       const session = await getSession();
       if (!session || !session.user) {
         router.push("/login");
         return;
       }
-      setUser({
+      const nextUser = {
         name: session.user.name || "",
         image: session.user.image || "",
-      });
+      };
+      setUser(nextUser);
       if (session.user.email) {
         setUserEmail(session.user.email);
+        setCachedUserIdentity({
+          email: session.user.email,
+          ...nextUser,
+        });
       } else {
         setMessages([
           {
@@ -424,69 +446,68 @@ export default function AskDoubtClient() {
     fetchSessionAndAuth();
   }, []);
 
-  //fetchUserChats the chats for the user
-  const fetchUserChats = async () => {
+  const applyAiChatsPayload = (data) => {
+    const chats = (data?.chats || []).map((chat) => ({
+      ...chat,
+      ownersCount: chat.ownersCount ?? 0,
+    }));
+    if (chats.length === 0) {
+      handleNewChat();
+      return;
+    }
+    setUser_ai_chats(chats);
+    if ((!convoId || convoId === "Temporary Chat") && chats.length > 0) {
+      router.replace(`/ask-doubt?convoId=${chats[0].convoId}`);
+      return;
+    }
+    if (convoId) {
+      setSelectedConvoId(convoId);
+    }
+  };
+
+  //fetchUserChats the chats for the user (SWR cached across navigation)
+  const fetchUserChats = async (force = false) => {
     try {
-      const res = await fetch("/api/fetch-ai-chats");
-      const data = await res.json();
-
-      if (!res.ok) {
-        console.error("Error loading chats:", data.message);
-        return;
-      }
-
-      // ensure ownersCount is accessible and mapped properly
-      const chats = data.chats?.map((chat) => ({
-        ...chat,
-        ownersCount: chat.ownersCount ?? 0, // fallback if missing
-      }));
-      if (chats.length === 0) {
-        handleNewChat();
-        return; // stop; nothing else to do
-      }
-      setUser_ai_chats(chats);
-      // 🔥 Redirect to latest chat if no convoId is in URL
-      if ((!convoId || convoId === "Temporary Chat") && chats.length > 0) {
-        router.replace(`/ask-doubt?convoId=${chats[0].convoId}`);
-        return; // stop further execution
-      }
-      // 🔥 If URL already has convoId, highlight it
-      if (convoId) {
-        setSelectedConvoId(convoId);
-      }
+      const { data } = await cachedFetchJson("ai_chats", "/api/fetch-ai-chats", {
+        force,
+        onRevalidated: applyAiChatsPayload,
+      });
+      applyAiChatsPayload(data);
     } catch (err) {
       console.error("Fetch failed:", err);
     }
   };
 
   useEffect(() => {
-    fetch("/api/bookmarks")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.bookmarks)) {
-          setBookmarkedIds(
-            new Set(
-              data.bookmarks
-                .filter((b) => b.source === "ai")
-                .map((b) => String(b.messageId))
-            )
-          );
-          setRecentNotes(
+    const applyBookmarks = (data) => {
+      if (Array.isArray(data?.bookmarks)) {
+        setBookmarkedIds(
+          new Set(
             data.bookmarks
-              .map((b) => (typeof b.text === "string" ? b.text.trim() : ""))
-              .filter(Boolean)
-              .slice(0, 3)
-          );
-        }
-      })
+              .filter((b) => b.source === "ai")
+              .map((b) => String(b.messageId))
+          )
+        );
+        setRecentNotes(
+          data.bookmarks
+            .map((b) => (typeof b.text === "string" ? b.text.trim() : ""))
+            .filter(Boolean)
+            .slice(0, 3)
+        );
+      }
+    };
+
+    cachedFetchJson("bookmarks", "/api/bookmarks", { onRevalidated: applyBookmarks })
+      .then(({ data }) => applyBookmarks(data))
       .catch(() => {});
 
-    fetch("/api/ai-modes")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.modes)) {
-          setCustomModes(data.modes);
-        }
+    cachedFetchJson("ai_modes", "/api/ai-modes", {
+      onRevalidated: (data) => {
+        if (Array.isArray(data?.modes)) setCustomModes(data.modes);
+      },
+    })
+      .then(({ data }) => {
+        if (Array.isArray(data?.modes)) setCustomModes(data.modes);
       })
       .catch(() => {});
   }, []);
@@ -511,6 +532,7 @@ export default function AskDoubtClient() {
         return;
       }
       setCustomModes((prev) => [...prev, data.mode]);
+      invalidateClientCache("ai_modes");
       setAiMode(data.mode.id);
       setNewModeLabel("");
       setNewModePrefix("");
@@ -528,6 +550,7 @@ export default function AskDoubtClient() {
       });
       if (res.ok) {
         setCustomModes((prev) => prev.filter((m) => m.id !== modeId));
+        invalidateClientCache("ai_modes");
         if (aiMode === modeId) setAiMode("general");
         toast.success("Custom mode deleted.");
       }
@@ -550,6 +573,7 @@ export default function AskDoubtClient() {
         return;
       }
       setUser_ai_chats((prev) => [data.chat, ...prev]);
+      invalidateClientCache(["ai_chats", "analytics"]);
       toast.success("Branched into a new chat!");
       router.push(`/ask-doubt?convoId=${data.convoId}`);
     } catch {
@@ -575,6 +599,7 @@ export default function AskDoubtClient() {
             c._id === chat._id ? { ...c, archived: nextArchived } : c
           )
         );
+        invalidateClientCache(["ai_chats", "analytics"]);
         setMenuOpenId(null);
         toast.success(nextArchived ? "Chat archived." : "Chat unarchived.");
       }
@@ -759,6 +784,7 @@ export default function AskDoubtClient() {
               : prev.filter((t) => t !== noteText)
           );
         }
+        invalidateClientCache("bookmarks");
         toast.success(data.bookmarked ? "Saved to Notes!" : "Removed from Saved Notes.");
       }
     } catch {
@@ -805,6 +831,7 @@ export default function AskDoubtClient() {
       const data = await res.json();
       if (res.ok && data.success) {
         setSavedFlashcardIds((prev) => new Set(prev).add(msgKey));
+        invalidateClientCache("study_deck");
         try {
           sessionStorage.removeItem("chatterly_deck_due_cache");
           window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
@@ -1022,42 +1049,47 @@ export default function AskDoubtClient() {
       return;
     }
 
+    const applyConversation = (data) => {
+      setHasOlderMessages(Boolean(data?.hasMore));
+      setNextCursor(data?.nextCursor ?? null);
+      const formatted = (data?.messages || []).flatMap((pair) => [
+        {
+          id: pair.user?.id || null,
+          text: pair.user?.text || "[Missing User Message]",
+          senderName: pair.user?.senderName || "User",
+          role: "user",
+          isImg: pair.user?.isImg ?? false,
+          imageUrl: pair.user?.imageUrl ?? null,
+          replyTo: pair.user?.replyTo ?? null,
+          reactions: pair.user?.reactions ?? [],
+        },
+        {
+          id: pair.ai?.id || null,
+          text: pair.ai?.text || "[Missing AI Response]",
+          role: "ai",
+          isImg: pair.ai?.isImg ?? false,
+          imageUrl: pair.ai?.imageUrl ?? null,
+          replyTo: pair.ai?.replyTo ?? null,
+          reactions: pair.ai?.reactions ?? [],
+        },
+      ]);
+      setMessages(
+        formatted.length > 0
+          ? formatted
+          : [{ text: "Start A Conversation", role: "system", isImg: false }]
+      );
+    };
+
     const fetchConversation = async () => {
       try {
-        const res = await fetch(`/api/get-conversation?convoId=${convoId}&limit=30`);
-
-        if (!res.ok) throw new Error("Failed to fetch");
-
-        const data = await res.json();
-        setHasOlderMessages(Boolean(data?.hasMore));
-        setNextCursor(data?.nextCursor ?? null);
-        // Flatten messages for UI, always use imageUrl
-        const formatted = data.messages.flatMap((pair) => [
+        const { data } = await cachedFetchJson(
+          `conversation:${convoId}`,
+          `/api/get-conversation?convoId=${encodeURIComponent(convoId)}&limit=30`,
           {
-            id: pair.user?.id || null,
-            text: pair.user?.text || "[Missing User Message]",
-            senderName: pair.user?.senderName || "User",
-            role: "user",
-            isImg: pair.user?.isImg ?? false,
-            imageUrl: pair.user?.imageUrl ?? null,
-            replyTo: pair.user?.replyTo ?? null,
-            reactions: pair.user?.reactions ?? [],
-          },
-          {
-            id: pair.ai?.id || null,
-            text: pair.ai?.text || "[Missing AI Response]",
-            role: "ai",
-            isImg: pair.ai?.isImg ?? false,
-            imageUrl: pair.ai?.imageUrl ?? null,
-            replyTo: pair.ai?.replyTo ?? null,
-            reactions: pair.ai?.reactions ?? [],
-          },
-        ]);
-        setMessages(
-          formatted.length > 0
-            ? formatted
-            : [{ text: "Start A Conversation", role: "system", isImg: false }]
+            onRevalidated: applyConversation,
+          }
         );
+        applyConversation(data);
       } catch (err) {
         // console.error("Failed to load conversation", err);
         setMessages([
@@ -1068,9 +1100,17 @@ export default function AskDoubtClient() {
 
     fetchConversation();
     if (convoId && convoId !== "Temporary Chat") {
-      fetch(`/api/study-docs?convoId=${encodeURIComponent(convoId)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => setStudyDocs(Array.isArray(d?.docs) ? d.docs : []))
+      cachedFetchJson(
+        `study_docs:${convoId}`,
+        `/api/study-docs?convoId=${encodeURIComponent(convoId)}`,
+        {
+          onRevalidated: (d) =>
+            setStudyDocs(Array.isArray(d?.docs) ? d.docs : []),
+        }
+      )
+        .then(({ data: d }) =>
+          setStudyDocs(Array.isArray(d?.docs) ? d.docs : [])
+        )
         .catch(() => setStudyDocs([]));
     } else {
       setStudyDocs([]);
@@ -1096,6 +1136,7 @@ export default function AskDoubtClient() {
       if (res.ok && data.success && data.doc) {
         setStudyDocs((prev) => [data.doc, ...prev]);
         setVaultDocs((prev) => [data.doc, ...prev.filter((d) => d.id !== data.doc.id)]);
+        invalidateClientCache(`study_docs:${targetConvoId}`);
         toast.success(`Indexed "${data.doc.fileName}" (${data.doc.pageCount} pages) free in MongoDB!`);
       } else {
         toast.error(data.message || "Could not index document.");
@@ -1431,8 +1472,9 @@ export default function AskDoubtClient() {
         body: JSON.stringify({ convoId: activeConvoId }),
       });
 
+      invalidateClientCache([`conversation:${activeConvoId}`, "ai_chats", "analytics"]);
       if (historySnapshot.length <= 2) {
-        await fetchUserChats(); // Refresh chat list to reflect auto-generated title
+        await fetchUserChats(true); // Refresh chat list to reflect auto-generated title
       }
     } catch (err) {
       if (err?.name !== "AbortError") {
@@ -1514,7 +1556,8 @@ export default function AskDoubtClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ convoId }),
       });
-      await fetchUserChats();
+      invalidateClientCache([`conversation:${convoId}`, "ai_chats", "analytics"]);
+      await fetchUserChats(true);
     } catch (err) {
       if (err?.name !== "AbortError") {
         const nextErrId = `err-ai-${Date.now()}`;
@@ -1808,6 +1851,7 @@ export default function AskDoubtClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ convoId }),
       });
+      invalidateClientCache([`conversation:${convoId}`, "ai_chats", "analytics"]);
     } catch (err) {
       if (err?.name !== "AbortError") {
         setError("Something went wrong. Try again.");
@@ -1975,6 +2019,7 @@ export default function AskDoubtClient() {
       if (!res.ok) {
         throw new Error("Delete failed");
       }
+      invalidateClientCache([`conversation:${convoId}`, "ai_chats", "analytics"]);
     } catch (err) {
       setMessages(previousMessages);
       toast.error("Failed to delete message.");
@@ -2003,6 +2048,7 @@ export default function AskDoubtClient() {
     setUser_ai_chats((prev) =>
       prev.map((c) => (c._id === chat._id ? { ...c, name: trimmed } : c))
     );
+    invalidateClientCache("ai_chats");
     socket.current?.emit("chat-renamed", {
       roomId: chat.convoId,
       chatId: chat._id,
@@ -2052,6 +2098,7 @@ export default function AskDoubtClient() {
       });
 
       if (!res.ok) throw new Error("Failed to delete chat");
+      invalidateClientCache([`conversation:${chat.convoId}`, "ai_chats", "analytics"]);
     } catch (err) {
       // console.error("Delete failed:", err);
       toast.error("Error deleting chat. Reverting changes.");
@@ -2071,7 +2118,8 @@ export default function AskDoubtClient() {
         toast.error("Failed to update pin status.");
         return;
       }
-      await fetchUserChats();
+      invalidateClientCache("ai_chats");
+      await fetchUserChats(true);
     } catch {
       toast.error("Failed to update pin status.");
     }

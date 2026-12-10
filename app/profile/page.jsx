@@ -35,6 +35,13 @@ import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import { performLogout } from "@/lib/client-logout";
+import {
+  cachedFetchJson,
+  getCachedUserIdentity,
+  invalidateClientCache,
+  setCachedUserIdentity,
+  setUiHintCookie,
+} from "@/lib/client-cache";
 
 // Reusable password rule component
 const PasswordCheck = ({ label, valid }) => (
@@ -85,13 +92,16 @@ export default function ProfilePage() {
     handleResetWidth: handleResetSidebarWidth,
   } = useSidebarLayout();
 
-  const fetchSecurityInfo = async () => {
+  const fetchSecurityInfo = async (force = false) => {
     try {
-      const res = await fetch("/api/account/sessions", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.security) setSecurityInfo(data.security);
-      }
+      const { data } = await cachedFetchJson("sessions", "/api/account/sessions", {
+        force,
+        fetchOptions: { cache: "no-store" },
+        onRevalidated: (d) => {
+          if (d?.security) setSecurityInfo(d.security);
+        },
+      });
+      if (data?.security) setSecurityInfo(data.security);
     } catch {
       // ignore
     }
@@ -130,6 +140,7 @@ export default function ProfilePage() {
       const data = await res.json();
       if (res.ok && data.success) {
         setSuccess(data.message || "All other sessions signed out.");
+        invalidateClientCache("sessions");
       } else {
         setError(data.message || "Could not revoke sessions.");
       }
@@ -169,13 +180,14 @@ export default function ProfilePage() {
     }
   };
 
-  const fetchBlockedUsers = async () => {
+  const fetchBlockedUsers = async (force = false) => {
     try {
-      const res = await fetch("/api/friends/block");
-      if (res.ok) {
-        const data = await res.json();
-        setBlockedUsers(Array.isArray(data.blockedUsers) ? data.blockedUsers : []);
-      }
+      const { data } = await cachedFetchJson("blocked_users", "/api/friends/block", {
+        force,
+        onRevalidated: (d) =>
+          setBlockedUsers(Array.isArray(d?.blockedUsers) ? d.blockedUsers : []),
+      });
+      setBlockedUsers(Array.isArray(data?.blockedUsers) ? data.blockedUsers : []);
     } catch {
       // ignore
     }
@@ -190,6 +202,7 @@ export default function ProfilePage() {
       });
       if (res.ok) {
         setBlockedUsers((prev) => prev.filter((e) => e !== targetEmail));
+        invalidateClientCache(["blocked_users", "friends"]);
         setSuccess(`Unblocked ${targetEmail}. Their chat is restored in Chat with Friends.`);
         try {
           sessionStorage.setItem("chatterly_friends_dirty", "1");
@@ -213,38 +226,55 @@ export default function ProfilePage() {
     }
   }, []);
   useEffect(() => {
+    setUiHintCookie({ lastRoute: "/profile" });
+    const cachedUser = getCachedUserIdentity();
+    if (cachedUser?.email) {
+      setUser({
+        name: cachedUser.name || "",
+        image: cachedUser.image || "",
+      });
+    }
     const checkAuth = async () => {
       const session = await getSession();
       if (!session || !session.user) {
         router.push("/login");
         return;
       } else {
-        setUser({
+        const nextUser = {
           name: session.user.name || "",
           image: session.user.image || "",
-        });
+        };
+        setUser(nextUser);
+        if (session.user.email) {
+          setCachedUserIdentity({ email: session.user.email, ...nextUser });
+        }
       }
     };
     checkAuth();
   }, []);
 
-  const fetchProfile = async () => {
+  const applyProfilePayload = (data) => {
+    if (!data?.user) return;
+    setFormData((prev) => ({
+      ...prev,
+      ...data.user,
+      oldPass: "",
+      newPass: "",
+      confirmPass: "",
+    }));
+    if (typeof data.hasPassword === "boolean") {
+      setHasPassword(data.hasPassword);
+    }
+  };
+
+  const fetchProfile = async (force = false) => {
     try {
-      const response = await fetch("/api/profile"); // ❌ No headers needed
-      const data = await response.json();
-      if (response.ok) {
-        setFormData((prev) => ({
-          ...prev,
-          ...data.user,
-          oldPass: "",
-          newPass: "",
-          confirmPass: "",
-        }));
-        if (typeof data.hasPassword === "boolean") {
-          setHasPassword(data.hasPassword);
-        }
-      }
-      await fetchBlockedUsers();
+      const { data } = await cachedFetchJson("profile", "/api/profile", {
+        force,
+        onRevalidated: applyProfilePayload,
+      });
+      applyProfilePayload(data);
+      await fetchBlockedUsers(force);
     } catch (error) {
       console.error("Error fetching profile:", error);
     } finally {
@@ -320,6 +350,10 @@ export default function ProfilePage() {
           setHasPassword(data.hasPassword);
         }
         setUser((prev) => ({ ...prev, name: formData.name }));
+        if (formData.email) {
+          setCachedUserIdentity({ email: formData.email, name: formData.name });
+        }
+        invalidateClientCache("profile");
         setFormData((prev) => ({
           ...prev,
           oldPass: "",

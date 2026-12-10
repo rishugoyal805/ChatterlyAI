@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { X, Forward, Users } from "lucide-react";
 import { toast } from "sonner";
+import { cachedFetchJson } from "@/lib/client-cache";
 
 export default function ForwardMessageModal({
   open,
@@ -19,9 +20,14 @@ export default function ForwardMessageModal({
     if (!open) return;
     let active = true;
     setLoading(true);
-    fetch("/api/get-friends")
-      .then((res) => res.json())
-      .then((data) => {
+    cachedFetchJson("friends", "/api/get-friends", {
+      onRevalidated: (freshData) => {
+        if (active && Array.isArray(freshData?.friends)) {
+          setFriends(freshData.friends);
+        }
+      },
+    })
+      .then(({ data }) => {
         if (active && Array.isArray(data?.friends)) {
           setFriends(data.friends);
         }

@@ -42,6 +42,13 @@ import MobileBottomNav from "@/components/MobileBottomNav";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import { copyToClipboard } from "@/lib/clipboard";
 import { performLogout } from "@/lib/client-logout";
+import {
+  cachedFetchJson,
+  getCachedUserIdentity,
+  invalidateClientCache,
+  setCachedUserIdentity,
+  setUiHintCookie,
+} from "@/lib/client-cache";
 
 export default function Dashboard() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -65,18 +72,33 @@ export default function Dashboard() {
     handleResetWidth: handleResetSidebarWidth,
   } = useSidebarLayout();
   useEffect(() => {
+    setUiHintCookie({ lastRoute: "/dashboard" });
+    const cachedUser = getCachedUserIdentity();
+    if (cachedUser?.email) {
+      setUser({
+        name: cachedUser.name || "",
+        image: cachedUser.image || "",
+      });
+      setUserEmail(cachedUser.email);
+    }
+
     const fetchSessionAndAuth = async () => {
       const session = await getSession();
       if (!session || !session.user) {
         router.push("/login");
         return;
       }
-      setUser({
+      const nextUser = {
         name: session.user.name || "",
         image: session.user.image || "",
-      });
+      };
+      setUser(nextUser);
       if (session.user.email) {
         setUserEmail(session.user.email);
+        setCachedUserIdentity({
+          email: session.user.email,
+          ...nextUser,
+        });
       }
     };
     fetchSessionAndAuth();
@@ -90,27 +112,46 @@ export default function Dashboard() {
   const [editingTagsChatId, setEditingTagsChatId] = useState(null);
   const [tagDraft, setTagDraft] = useState("");
 
-  const loadAllLists = async () => {
+  const loadAllLists = async (force = false) => {
     if (!userEmail) return;
 
     try {
-      const [fRes, cRes, bRes, aRes] = await Promise.all([
-        fetch(`/api/get-friends?email=${userEmail}`),
-        fetch(`/api/fetch-ai-chats`),
-        fetch(`/api/bookmarks`),
-        fetch(`/api/analytics`),
-      ]);
-      const [fData, cData, bData, aData] = await Promise.all([
-        fRes.json(),
-        cRes.json(),
-        bRes.ok ? bRes.json() : { bookmarks: [] },
-        aRes.ok ? aRes.json() : null,
+      const [fOut, cOut, bOut, aOut] = await Promise.allSettled([
+        cachedFetchJson(
+          "friends",
+          `/api/get-friends?email=${encodeURIComponent(userEmail)}`,
+          {
+            owner: userEmail,
+            force,
+            onRevalidated: (d) => setFriends(d?.friends || []),
+          }
+        ),
+        cachedFetchJson("ai_chats", `/api/fetch-ai-chats`, {
+          owner: userEmail,
+          force,
+          onRevalidated: (d) => setAiChats(d?.chats || []),
+        }),
+        cachedFetchJson("bookmarks", `/api/bookmarks`, {
+          owner: userEmail,
+          force,
+          onRevalidated: (d) => setBookmarks(d?.bookmarks || []),
+        }),
+        cachedFetchJson("analytics", `/api/analytics`, {
+          owner: userEmail,
+          force,
+          onRevalidated: (d) => {
+            if (d && !d.message) setAnalytics(d);
+          },
+        }),
       ]);
 
-      setFriends(fData.friends || []);
-      setAiChats(cData.chats || []);
-      setBookmarks(bData.bookmarks || []);
-      if (aData && !aData.message) setAnalytics(aData);
+      if (fOut.status === "fulfilled") setFriends(fOut.value?.data?.friends || []);
+      if (cOut.status === "fulfilled") setAiChats(cOut.value?.data?.chats || []);
+      if (bOut.status === "fulfilled") setBookmarks(bOut.value?.data?.bookmarks || []);
+      if (aOut.status === "fulfilled") {
+        const aData = aOut.value?.data;
+        if (aData && !aData.message) setAnalytics(aData);
+      }
     } catch (err) {
       console.error("Error loading lists:", err);
     }
@@ -121,6 +162,7 @@ export default function Dashboard() {
       const res = await fetch(`/api/bookmarks?id=${id}`, { method: "DELETE" });
       if (res.ok) {
         setBookmarks((prev) => prev.filter((b) => String(b._id) !== String(id)));
+        invalidateClientCache("bookmarks", { owner: userEmail });
         toast.success("Removed saved note.");
       }
     } catch {
@@ -195,6 +237,7 @@ export default function Dashboard() {
         setAiChats((prev) =>
           prev.map((c) => (c._id === chatId ? { ...c, tags: data.tags } : c))
         );
+        invalidateClientCache("ai_chats", { owner: userEmail });
         setEditingTagsChatId(null);
         setTagDraft("");
         toast.success("Tags updated.");

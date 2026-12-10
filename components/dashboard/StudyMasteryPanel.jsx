@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Brain, RotateCw, Award, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { cachedFetchJson, invalidateClientCache } from "@/lib/client-cache";
 
 /**
  * Displays SM-2 spaced repetition deck stats + inline quick review AND recent
@@ -14,20 +15,32 @@ export default function StudyMasteryPanel() {
   const [scores, setScores] = useState([]);
   const [flipped, setFlipped] = useState(false);
 
-  const loadData = async () => {
+  const applyDeck = (d) => {
+    if (d?.stats) setDeckStats(d.stats);
+    setDueCards(Array.isArray(d?.dueCards) ? d.dueCards : []);
+  };
+
+  const applyScores = (s) => {
+    setScores(Array.isArray(s?.scores) ? s.scores.slice(0, 4) : []);
+  };
+
+  const loadData = async (force = false) => {
     try {
-      const [deckRes, scoreRes] = await Promise.all([
-        fetch("/api/study-deck"),
-        fetch("/api/interview-scores"),
+      const [deckOut, scoreOut] = await Promise.allSettled([
+        cachedFetchJson("study_deck", "/api/study-deck", {
+          force,
+          onRevalidated: applyDeck,
+        }),
+        cachedFetchJson("interview_scores", "/api/interview-scores", {
+          force,
+          onRevalidated: applyScores,
+        }),
       ]);
-      if (deckRes.ok) {
-        const d = await deckRes.json();
-        if (d?.stats) setDeckStats(d.stats);
-        setDueCards(Array.isArray(d?.dueCards) ? d.dueCards : []);
+      if (deckOut.status === "fulfilled" && deckOut.value?.data) {
+        applyDeck(deckOut.value.data);
       }
-      if (scoreRes.ok) {
-        const s = await scoreRes.json();
-        setScores(Array.isArray(s?.scores) ? s.scores.slice(0, 4) : []);
+      if (scoreOut.status === "fulfilled" && scoreOut.value?.data) {
+        applyScores(scoreOut.value.data);
       }
     } catch {
       // ignore
@@ -35,7 +48,7 @@ export default function StudyMasteryPanel() {
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
 
   const currentCard = dueCards[0] || null;
@@ -50,7 +63,8 @@ export default function StudyMasteryPanel() {
       });
       if (res.ok) {
         setFlipped(false);
-        await loadData();
+        invalidateClientCache("study_deck");
+        await loadData(true);
         try {
           sessionStorage.removeItem("chatterly_deck_due_cache");
           window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));
@@ -68,7 +82,8 @@ export default function StudyMasteryPanel() {
       });
       if (res.ok) {
         setFlipped(false);
-        await loadData();
+        invalidateClientCache("study_deck");
+        await loadData(true);
         try {
           sessionStorage.removeItem("chatterly_deck_due_cache");
           window.dispatchEvent(new CustomEvent("chatterly-deck-updated"));

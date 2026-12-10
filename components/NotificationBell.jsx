@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { Bell, Check, X, UserPlus, Share2, CheckCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { cachedFetchJson, invalidateClientCache } from "@/lib/client-cache";
 
 export default function NotificationBell({ onFriendAccepted }) {
   const [open, setOpen] = useState(false);
@@ -15,6 +16,14 @@ export default function NotificationBell({ onFriendAccepted }) {
   const lastFetchedAtRef = useRef(0);
   const router = useRouter();
 
+  const applyPayload = (data) => {
+    setNotifications(data?.notifications || []);
+    setPendingRequests(data?.pendingRequests || []);
+    setUnreadCount(
+      (data?.unreadCount || 0) + (data?.pendingRequests?.length || 0)
+    );
+  };
+
   const fetchNotifications = async (force = false) => {
     const now = Date.now();
     if (!force && now - lastFetchedAtRef.current < 15000) {
@@ -22,21 +31,26 @@ export default function NotificationBell({ onFriendAccepted }) {
     }
     lastFetchedAtRef.current = now;
     try {
-      const res = await fetch("/api/notifications", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      setNotifications(data.notifications || []);
-      setPendingRequests(data.pendingRequests || []);
-      setUnreadCount(
-        (data.unreadCount || 0) + (data.pendingRequests?.length || 0)
+      const { data } = await cachedFetchJson(
+        "notifications",
+        async () => {
+          const res = await fetch("/api/notifications", { cache: "no-store" });
+          if (!res.ok) throw new Error("Notification fetch failed");
+          return res.json();
+        },
+        {
+          force,
+          onRevalidated: (freshData) => applyPayload(freshData),
+        }
       );
+      applyPayload(data);
     } catch {
       // Ignore background fetch errors
     }
   };
 
   useEffect(() => {
-    fetchNotifications(true);
+    fetchNotifications(false);
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
         fetchNotifications();
@@ -79,7 +93,8 @@ export default function NotificationBell({ onFriendAccepted }) {
       toast.success(
         action === "accept" ? "Friend request accepted!" : "Friend request declined."
       );
-      await fetchNotifications();
+      invalidateClientCache(["notifications", "friend_requests", "friends"]);
+      await fetchNotifications(true);
       if (action === "accept" && onFriendAccepted) {
         onFriendAccepted(data.friend);
       }
@@ -97,7 +112,8 @@ export default function NotificationBell({ onFriendAccepted }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      await fetchNotifications();
+      invalidateClientCache("notifications");
+      await fetchNotifications(true);
     } catch {
       // ignore
     }
@@ -111,6 +127,7 @@ export default function NotificationBell({ onFriendAccepted }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ notificationId: n._id }),
         });
+        invalidateClientCache("notifications");
       }
     } catch {
       // ignore

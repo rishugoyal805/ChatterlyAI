@@ -75,6 +75,13 @@ import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import { performLogout } from "@/lib/client-logout";
+import {
+  cachedFetchJson,
+  getCachedUserIdentity,
+  invalidateClientCache,
+  setCachedUserIdentity,
+  setUiHintCookie,
+} from "@/lib/client-cache";
 import { createSmoothTextRevealer } from "@/lib/smooth-stream";
 import { FaCopy } from "react-icons/fa";
 import { MdDelete } from "react-icons/md";
@@ -229,21 +236,33 @@ function ChatPageInner() {
   const seenRequestIdsRef = useRef(null);
   const REACTION_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉"];
 
-  // ✅ Get email from localStorage
+  // ✅ Get email from localStorage / cached identity
   useEffect(() => {
+    setUiHintCookie({ lastRoute: "/chat" });
+    const cachedUser = getCachedUserIdentity();
+    if (cachedUser?.email) {
+      setUser({
+        name: cachedUser.name || "",
+        image: cachedUser.image || "",
+      });
+      setUserEmail(cachedUser.email);
+    }
+
     const fetchSessionAndAuth = async () => {
       const session = await getSession();
       if (!session || !session.user) {
         router.push("/login");
         return;
       }
-      setUser({
+      const nextUser = {
         name: session.user.name || "",
         image: session.user.image || "",
-      });
+      };
+      setUser(nextUser);
       if (session.user.email) {
         setUserEmail(session.user.email);
         localStorage.setItem("email", session.user.email);
+        setCachedUserIdentity({ email: session.user.email, ...nextUser });
       } else {
         setMessages([
           {
@@ -270,19 +289,21 @@ function ChatPageInner() {
     } catch {
       // ignore
     }
-    fetch("/api/bookmarks")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.bookmarks)) {
-          setBookmarkedIds(
-            new Set(
-              data.bookmarks
-                .filter((b) => b.source === "friend")
-                .map((b) => String(b.messageId))
-            )
-          );
-        }
-      })
+    const applyFriendBookmarks = (data) => {
+      if (Array.isArray(data?.bookmarks)) {
+        setBookmarkedIds(
+          new Set(
+            data.bookmarks
+              .filter((b) => b.source === "friend")
+              .map((b) => String(b.messageId))
+          )
+        );
+      }
+    };
+    cachedFetchJson("bookmarks", "/api/bookmarks", {
+      onRevalidated: applyFriendBookmarks,
+    })
+      .then(({ data }) => applyFriendBookmarks(data))
       .catch(() => {});
   }, []);
 
@@ -307,74 +328,104 @@ function ChatPageInner() {
     // Initial load done in fetchSessionAndAuth above
   }, []);
 
-  const fetchFriendRequests = async () => {
-    try {
-      const res = await fetch("/api/friend-requests", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      const incoming = Array.isArray(data.incoming) ? data.incoming : [];
-      const outgoing = Array.isArray(data.outgoing) ? data.outgoing : [];
+  const applyFriendRequestsData = (data) => {
+    const incoming = Array.isArray(data?.incoming) ? data.incoming : [];
+    const outgoing = Array.isArray(data?.outgoing) ? data.outgoing : [];
 
-      if (seenRequestIdsRef.current === null) {
-        seenRequestIdsRef.current = new Set(incoming.map((r) => String(r._id)));
-      } else {
-        for (const r of incoming) {
-          const idStr = String(r._id);
-          if (!seenRequestIdsRef.current.has(idStr)) {
-            seenRequestIdsRef.current.add(idStr);
-            toast.info(`New friend request from ${r.fromName || r.fromEmail}`);
-          }
+    if (seenRequestIdsRef.current === null) {
+      seenRequestIdsRef.current = new Set(incoming.map((r) => String(r._id)));
+    } else {
+      for (const r of incoming) {
+        const idStr = String(r._id);
+        if (!seenRequestIdsRef.current.has(idStr)) {
+          seenRequestIdsRef.current.add(idStr);
+          toast.info(`New friend request from ${r.fromName || r.fromEmail}`);
         }
       }
+    }
 
-      setFriendRequests(incoming);
-      setOutgoingRequests(outgoing);
+    setFriendRequests(incoming);
+    setOutgoingRequests(outgoing);
+  };
+
+  const fetchFriendRequests = async (force = false) => {
+    try {
+      const { data } = await cachedFetchJson(
+        "friend_requests",
+        async () => {
+          const res = await fetch("/api/friend-requests", { cache: "no-store" });
+          if (!res.ok) throw new Error("Failed to load friend requests");
+          return res.json();
+        },
+        {
+          owner: userEmail,
+          force,
+          onRevalidated: applyFriendRequestsData,
+        }
+      );
+      applyFriendRequestsData(data);
     } catch {
       // ignore
     }
   };
 
-  const refreshFriendsList = async (emailToUse) => {
+  const applyFriendsListData = (data) => {
+    if (!Array.isArray(data?.friends)) return;
+    const sorted = [...data.friends].sort((a, b) => {
+      if (a.pinned === b.pinned) {
+        return new Date(b.lastModified) - new Date(a.lastModified);
+      }
+      return a.pinned ? -1 : 1;
+    });
+    setFriends((prev) => {
+      if (
+        prev.length === sorted.length &&
+        prev.every(
+          (f, i) =>
+            f.chatbox_id === sorted[i]?.chatbox_id &&
+            f.name === sorted[i]?.name &&
+            Boolean(f.pinned) === Boolean(sorted[i]?.pinned) &&
+            Boolean(f.blockedByMe) === Boolean(sorted[i]?.blockedByMe) &&
+            Boolean(f.blockedByOther) === Boolean(sorted[i]?.blockedByOther) &&
+            Boolean(f.isBlocked) === Boolean(sorted[i]?.isBlocked) &&
+            (f.unreadCount || 0) === (sorted[i]?.unreadCount || 0)
+        )
+      ) {
+        return prev;
+      }
+      return sorted;
+    });
+    setSelectedFriend((prev) => {
+      if (!prev?.chatbox_id) return prev;
+      const fresh = sorted.find(
+        (f) => String(f.chatbox_id) === String(prev.chatbox_id)
+      );
+      return fresh ? { ...prev, ...fresh } : prev;
+    });
+  };
+
+  const refreshFriendsList = async (emailToUse, force = true) => {
     const email = emailToUse || userEmail;
     if (!email) return;
     try {
-      const res = await fetch(
-        `/api/get-friends?email=${encodeURIComponent(email)}`,
-        { cache: "no-store" }
+      const { data } = await cachedFetchJson(
+        "friends",
+        async () => {
+          const res = await fetch(
+            `/api/get-friends?email=${encodeURIComponent(email)}`,
+            { cache: "no-store" }
+          );
+          const json = await res.json();
+          if (!res.ok) throw new Error("Failed to load friends");
+          return json;
+        },
+        {
+          owner: email,
+          force,
+          onRevalidated: applyFriendsListData,
+        }
       );
-      const data = await res.json();
-      if (!res.ok || !Array.isArray(data?.friends)) return;
-      const sorted = [...data.friends].sort((a, b) => {
-        if (a.pinned === b.pinned) {
-          return new Date(b.lastModified) - new Date(a.lastModified);
-        }
-        return a.pinned ? -1 : 1;
-      });
-      setFriends((prev) => {
-        if (
-          prev.length === sorted.length &&
-          prev.every(
-            (f, i) =>
-              f.chatbox_id === sorted[i]?.chatbox_id &&
-              f.name === sorted[i]?.name &&
-              Boolean(f.pinned) === Boolean(sorted[i]?.pinned) &&
-              Boolean(f.blockedByMe) === Boolean(sorted[i]?.blockedByMe) &&
-              Boolean(f.blockedByOther) === Boolean(sorted[i]?.blockedByOther) &&
-              Boolean(f.isBlocked) === Boolean(sorted[i]?.isBlocked) &&
-              (f.unreadCount || 0) === (sorted[i]?.unreadCount || 0)
-          )
-        ) {
-          return prev;
-        }
-        return sorted;
-      });
-      setSelectedFriend((prev) => {
-        if (!prev?.chatbox_id) return prev;
-        const fresh = sorted.find(
-          (f) => String(f.chatbox_id) === String(prev.chatbox_id)
-        );
-        return fresh ? { ...prev, ...fresh } : prev;
-      });
+      applyFriendsListData(data);
       try {
         sessionStorage.removeItem("chatterly_friends_dirty");
       } catch {
@@ -387,13 +438,13 @@ function ChatPageInner() {
 
   useEffect(() => {
     if (!userEmail) return;
-    fetchFriendRequests();
+    fetchFriendRequests(false);
     const pollMs = socketConnected ? 45000 : 12000;
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
         lastBgSyncRef.current = Date.now();
-        fetchFriendRequests();
-        refreshFriendsList(userEmail);
+        fetchFriendRequests(true);
+        refreshFriendsList(userEmail, true);
       }
     }, pollMs);
     const onFocus = () => {
@@ -407,8 +458,8 @@ function ChatPageInner() {
       const now = Date.now();
       if (!dirty && now - lastBgSyncRef.current < 15000) return;
       lastBgSyncRef.current = now;
-      fetchFriendRequests();
-      refreshFriendsList(userEmail);
+      fetchFriendRequests(true);
+      refreshFriendsList(userEmail, true);
     };
     window.addEventListener("focus", onFocus);
     return () => {
@@ -566,35 +617,38 @@ function ChatPageInner() {
   useEffect(() => {
     if (!userEmail) return;
     const fetchFriends = async () => {
-      const res = await fetch(`/api/get-friends?email=${userEmail}`, {
-        cache: "no-store",
-      });
-      const data = await res.json();
-      if (!res.ok || !Array.isArray(data?.friends)) return;
-      const sorted = [...data.friends].sort((a, b) => {
-        if (a.pinned === b.pinned) {
-          return new Date(b.lastModified) - new Date(a.lastModified);
-        }
-        return a.pinned ? -1 : 1;
-      });
-      setFriends((prev) => {
-        if (
-          prev.length === sorted.length &&
-          prev.every(
-            (f, i) =>
-              f.chatbox_id === sorted[i]?.chatbox_id &&
-              f.name === sorted[i]?.name &&
-              Boolean(f.pinned) === Boolean(sorted[i]?.pinned) &&
-              Boolean(f.blockedByMe) === Boolean(sorted[i]?.blockedByMe) &&
-              Boolean(f.blockedByOther) === Boolean(sorted[i]?.blockedByOther) &&
-              Boolean(f.isBlocked) === Boolean(sorted[i]?.isBlocked) &&
-              (f.unreadCount || 0) === (sorted[i]?.unreadCount || 0)
-          )
-        ) {
-          return prev;
-        }
-        return sorted;
-      });
+      let forceFriends = false;
+      try {
+        forceFriends = sessionStorage.getItem("chatterly_friends_dirty") === "1";
+        if (forceFriends) sessionStorage.removeItem("chatterly_friends_dirty");
+      } catch {
+        // ignore
+      }
+
+      let data = null;
+      try {
+        const res = await cachedFetchJson(
+          "friends",
+          async () => {
+            const r = await fetch(`/api/get-friends?email=${encodeURIComponent(userEmail)}`, {
+              cache: "no-store",
+            });
+            const json = await r.json();
+            if (!r.ok) throw new Error("Failed to load friends");
+            return json;
+          },
+          {
+            owner: userEmail,
+            force: forceFriends,
+            onRevalidated: applyFriendsListData,
+          }
+        );
+        data = res.data;
+      } catch {
+        return;
+      }
+      if (!Array.isArray(data?.friends)) return;
+      applyFriendsListData(data);
 
       // socket.current?.emit("request-online-users");
 
@@ -747,14 +801,17 @@ function ChatPageInner() {
       }
       socket.current.on("chat-created", async (payload) => {
         if (payload?.chatbox?.type === "friend-request") {
-          await fetchFriendRequests();
+          await fetchFriendRequests(true);
+        invalidateClientCache("notifications", { owner: userEmail });
           return;
         }
         await refreshFriendsList(userEmail);
-        await fetchFriendRequests();
+        await fetchFriendRequests(true);
+        invalidateClientCache("notifications", { owner: userEmail });
       });
 
       socket.current.on("chat-deleted", ({ chatboxId: deletedId }) => {
+        invalidateClientCache(["friends", `chatbox:${deletedId}`], { owner: userEmail });
         setFriends((prev) => prev.filter((f) => f.chatbox_id !== deletedId));
         if (String(activeChatboxIdRef.current) === String(deletedId)) {
           setSelectedFriend(null);
@@ -779,6 +836,9 @@ function ChatPageInner() {
     // Real-time reaction updates
     socket.current.on("message-reacted", ({ messageId, reactions }) => {
       if (!messageId) return;
+      if (activeChatboxIdRef.current) {
+        invalidateClientCache(`chatbox:${activeChatboxIdRef.current}`, { owner: userEmail });
+      }
       messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.map((m) =>
@@ -809,6 +869,9 @@ function ChatPageInner() {
 
     // 🟢 Message edited
     socket.current.on("message-edited", ({ messageId, newText }) => {
+      if (activeChatboxIdRef.current) {
+        invalidateClientCache(`chatbox:${activeChatboxIdRef.current}`, { owner: userEmail });
+      }
       messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.map((msg) =>
@@ -819,6 +882,9 @@ function ChatPageInner() {
 
     // 🔴 Message deleted
     socket.current.on("message-deleted", ({ messageId }) => {
+      if (activeChatboxIdRef.current) {
+        invalidateClientCache(`chatbox:${activeChatboxIdRef.current}`, { owner: userEmail });
+      }
       messagesMutationEpochRef.current += 1;
       setMessages((prev) =>
         prev.filter((msg) => String(msg._id) !== String(messageId))
@@ -866,6 +932,9 @@ function ChatPageInner() {
       }
 
       if (!incomingRoomId || String(incomingRoomId) === String(currentRoomId)) {
+        if (currentRoomId) {
+          invalidateClientCache(`chatbox:${currentRoomId}`, { owner: userEmail });
+        }
         messagesMutationEpochRef.current += 1;
         setMessages((prev) => {
           if (
@@ -1005,6 +1074,7 @@ function ChatPageInner() {
               : frnd
           )
         );
+        invalidateClientCache("friends", { owner: userEmail });
 
         if (selectedFriend?.chatbox_id === friendId) {
           setSelectedFriend((prev) => ({
@@ -1060,6 +1130,7 @@ function ChatPageInner() {
       setFriends((prev) =>
         prev.filter((f) => f.chatbox_id !== friend.chatbox_id)
       );
+      invalidateClientCache(["friends", `chatbox:${friend.chatbox_id}`], { owner: userEmail });
 
       // If user is viewing this chat, clear it
       if (selectedFriend?.chatbox_id === friend.chatbox_id) {
@@ -1097,6 +1168,7 @@ function ChatPageInner() {
       }
 
       // ✅ Update the pinned state locally (no reload needed)
+      invalidateClientCache("friends", { owner: userEmail });
       setFriends((prev) =>
         prev
           .map((f) =>
@@ -1230,7 +1302,8 @@ function ChatPageInner() {
             ),
           });
         }
-        await fetchFriendRequests();
+        await fetchFriendRequests(true);
+        invalidateClientCache("notifications", { owner: userEmail });
         setIsAddFriendModalOpen(false);
         setNewFriendInput("");
         setNewFriendName("");
@@ -1257,6 +1330,7 @@ function ChatPageInner() {
 
       setFriendRequests((prev) => prev.filter((r) => r._id !== requestId));
       setOutgoingRequests((prev) => prev.filter((r) => r._id !== requestId));
+      invalidateClientCache(["friend_requests", "friends", "notifications"], { owner: userEmail });
 
       if (action === "cancel") {
         toast.success("Friend request cancelled.");
@@ -1273,7 +1347,8 @@ function ChatPageInner() {
           ),
         });
         await refreshFriendsList(userEmail);
-        await fetchFriendRequests();
+        await fetchFriendRequests(true);
+        invalidateClientCache("notifications", { owner: userEmail });
         handleFriendSelect(data.friend);
       } else {
         toast.success("Friend request declined.");
@@ -1292,50 +1367,72 @@ function ChatPageInner() {
       window.history.replaceState(null, "", `/chat?chatboxId=${friend.chatbox_id}`);
     }
 
-    // Step 1: Fetch chatbox details
-    const res = await fetch(`/api/get-chatbox?chatbox_id=${friend.chatbox_id}`);
-    const data = await res.json();
-    if (!res.ok || !data?.chatbox) {
-      toast.error(data?.error || "Failed to load chat.");
+    // Step 1 & 2: Hydrate chatbox & latest messages from session cache cleanly
+    const applySelectedChatbox = ({ chatbox, fullMessages, olderIds }) => {
+      if (String(activeChatboxIdRef.current) !== String(friend.chatbox_id)) {
+        return;
+      }
+      setEarlierMessageIds(olderIds || []);
+      const unreadIdx = fullMessages.findIndex(
+        (m) =>
+          m.senderEmail?.toLowerCase() !== userEmail?.toLowerCase() &&
+          (!Array.isArray(m.readBy) ||
+            !m.readBy.some((e) => e?.toLowerCase() === userEmail?.toLowerCase()))
+      );
+      setFirstUnreadIdx(unreadIdx !== -1 ? unreadIdx : null);
+      setPinnedMessage(chatbox.pinnedMessage || null);
+      messagesMutationEpochRef.current += 1;
+      setChatboxId(chatbox._id);
+      setMessages(fullMessages);
+      setReplyingTo(null);
+    };
+
+    let selectedPayload;
+    try {
+      const { data: cachedPayload } = await cachedFetchJson(
+        `chatbox:${friend.chatbox_id}`,
+        async () => {
+          const res = await fetch(`/api/get-chatbox?chatbox_id=${friend.chatbox_id}`);
+          const data = await res.json();
+          if (!res.ok || !data?.chatbox) {
+            throw new Error(data?.error || "Failed to load chat.");
+          }
+          const messageIds = data.chatbox.messages || [];
+          const FRIEND_PAGE_SIZE = 40;
+          const latestIds = messageIds.slice(-FRIEND_PAGE_SIZE);
+          const olderIds = messageIds.slice(
+            0,
+            Math.max(0, messageIds.length - FRIEND_PAGE_SIZE)
+          );
+          const msgRes = await fetch("/api/get-messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messageIds: latestIds }),
+          });
+          const msgData = await msgRes.json();
+          const fullMessages = Array.isArray(msgData?.messages)
+            ? msgData.messages
+            : [];
+          return { chatbox: data.chatbox, fullMessages, olderIds };
+        },
+        {
+          owner: userEmail,
+          force: (friend.unreadCount || 0) > 0,
+          onRevalidated: applySelectedChatbox,
+        }
+      );
+      selectedPayload = cachedPayload;
+    } catch (err) {
+      toast.error(err?.message || "Failed to load chat.");
       return;
     }
-
-    const messageIds = data.chatbox.messages || [];
-    const FRIEND_PAGE_SIZE = 40;
-    const latestIds = messageIds.slice(-FRIEND_PAGE_SIZE);
-    const olderIds = messageIds.slice(0, Math.max(0, messageIds.length - FRIEND_PAGE_SIZE));
-
-    // Step 2: Fetch full message objects using the latest page of message ObjectIds
-    const msgRes = await fetch("/api/get-messages", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageIds: latestIds }),
-    });
-
-    const msgData = await msgRes.json();
-    const fullMessages = Array.isArray(msgData?.messages)
-      ? msgData.messages
-      : [];
 
     if (String(activeChatboxIdRef.current) !== String(friend.chatbox_id)) {
       return;
     }
 
-    setEarlierMessageIds(olderIds);
-
-    // Step 3: Update state
-    const unreadIdx = fullMessages.findIndex(
-      (m) =>
-        m.senderEmail?.toLowerCase() !== userEmail?.toLowerCase() &&
-        (!Array.isArray(m.readBy) ||
-          !m.readBy.some((e) => e?.toLowerCase() === userEmail?.toLowerCase()))
-    );
-    setFirstUnreadIdx(unreadIdx !== -1 ? unreadIdx : null);
-    setPinnedMessage(data.chatbox.pinnedMessage || null);
-    messagesMutationEpochRef.current += 1;
-    setChatboxId(data.chatbox._id);
-    setMessages(fullMessages);
-    setReplyingTo(null);
+    const { chatbox, fullMessages, olderIds } = selectedPayload;
+    applySelectedChatbox({ chatbox, fullMessages, olderIds });
 
     setFriends((prev) =>
       prev.map((f) =>
@@ -1349,11 +1446,11 @@ function ChatPageInner() {
     fetch("/api/mark-read", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chatboxId: data.chatbox._id }),
+      body: JSON.stringify({ chatboxId: chatbox._id }),
     })
       .then(() => {
         socket.current?.emit("messages-read", {
-          roomId: data.chatbox._id,
+          roomId: chatbox._id,
           readerEmail: userEmail,
         });
       })
@@ -1572,6 +1669,7 @@ function ChatPageInner() {
         body: JSON.stringify({ chatboxId: frnd.chatbox_id, mute: nextMuted }),
       });
       if (res.ok) {
+        invalidateClientCache("friends", { owner: userEmail });
         setFriends((prev) =>
           prev.map((f) =>
             f.chatbox_id === frnd.chatbox_id ? { ...f, muted: nextMuted } : f
@@ -1602,6 +1700,9 @@ function ChatPageInner() {
         toast.error(data.message || "Action failed.");
         return;
       }
+      invalidateClientCache(["friends", "blocked_users", `chatbox:${frnd.chatbox_id}`], {
+        owner: userEmail,
+      });
 
       if (action === "unfriend") {
         setFriends((prev) => prev.filter((f) => f.chatbox_id !== frnd.chatbox_id));
@@ -1674,6 +1775,7 @@ function ChatPageInner() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        invalidateClientCache("bookmarks", { owner: userEmail });
         setBookmarkedIds((prev) => {
           const next = new Set(prev);
           if (data.bookmarked) next.add(msgIdStr);
@@ -1713,6 +1815,7 @@ function ChatPageInner() {
         return;
       }
       setPinnedMessage(data.pinnedMessage || null);
+      invalidateClientCache(`chatbox:${chatboxId}`, { owner: userEmail });
       socket.current?.emit("chat-message-pinned", {
         roomId: chatboxId,
         pinnedMessage: data.pinnedMessage || null,
@@ -1769,6 +1872,7 @@ function ChatPageInner() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        invalidateClientCache(`chatbox:${chatboxId}`, { owner: userEmail });
         setMessages((prev) =>
           prev.map((m) =>
             String(m._id) === String(msg._id) ? { ...m, poll: data.poll } : m
@@ -1798,6 +1902,7 @@ function ChatPageInner() {
         }),
       });
       if (res.ok) {
+        invalidateClientCache("friends", { owner: userEmail });
         setFriends((prev) =>
           prev.map((f) =>
             f.chatbox_id === frnd.chatbox_id ? { ...f, archived: nextArchived } : f
@@ -1867,6 +1972,9 @@ function ChatPageInner() {
         setMessages((prev) =>
           prev.map((m) => (String(m._id) === tempId ? savedMessage : m))
         );
+        invalidateClientCache([`chatbox:${targetRoomId}`, "friends", "analytics"], {
+          owner: userEmail,
+        });
         socket.current?.emit("send-message", savedMessage);
 
         // Handle @ai mention inside friend chat
@@ -2084,6 +2192,7 @@ function ChatPageInner() {
       const result = await res.json();
 
       if (res.ok && result.success) {
+        invalidateClientCache(`chatbox:${chatboxId}`, { owner: userEmail });
         messagesMutationEpochRef.current += 1;
         setMessages((prev) =>
           prev.map((m, i) =>
@@ -2176,6 +2285,7 @@ function ChatPageInner() {
       const result = await res.json();
 
       if (res.ok && result.success) {
+        invalidateClientCache(`chatbox:${chatboxId}`, { owner: userEmail });
         messagesMutationEpochRef.current += 1;
         socket.current?.emit("delete-message", {
           messageId: targetId,
