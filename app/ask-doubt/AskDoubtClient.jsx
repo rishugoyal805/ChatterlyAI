@@ -55,6 +55,7 @@ import ShareChatModal from "@/components/ask-doubt/ShareChatModal";
 import StudyToolsModal from "@/components/ask-doubt/StudyToolsModal";
 import ForwardMessageModal from "@/components/ForwardMessageModal";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
+import ProgramPreviewPanel from "@/components/ProgramPreviewPanel";
 import ThemeToggle from "@/components/ThemeToggle";
 import { extractStudyFilePages } from "@/lib/pdf-client";
 import { RiUnpinLine } from "react-icons/ri";
@@ -81,6 +82,11 @@ import React from "react";
 import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
+import { useResizablePane } from "@/hooks/useResizablePane";
+import {
+  STUDY_ROOM_DEFAULT_WIDTH,
+  getStudyRoomWidthBounds,
+} from "@/lib/pane-limits";
 import ResizeHandle from "@/components/ResizeHandle";
 import SidebarProductivityFooter from "@/components/SidebarProductivityFooter";
 import { performLogout } from "@/lib/client-logout";
@@ -166,6 +172,7 @@ export default function AskDoubtClient() {
   const headerExportMenuRef = useRef(null);
   const [savedFlashcardIds, setSavedFlashcardIds] = useState(new Set());
   const [streamingMsgId, setStreamingMsgId] = useState(null);
+  const [activePreview, setActivePreview] = useState(null);
   const skipNextConvoFetchRef = useRef(null);
   const {
     sidebarWidth,
@@ -176,6 +183,20 @@ export default function AskDoubtClient() {
     handleResizeStart: handleSidebarResizeStart,
     handleResetWidth: handleResetSidebarWidth,
   } = useSidebarLayout();
+  const {
+    width: previewPaneWidth,
+    isDesktop: isPreviewDesktop,
+    isDragging: isResizingPreview,
+    handleResizeStart: handlePreviewResizeStart,
+    handleResetWidth: handleResetPreviewWidth,
+  } = useResizablePane({
+    storageKey: "chatterly_preview_pane_width",
+    defaultWidth: Math.max(STUDY_ROOM_DEFAULT_WIDTH, 480),
+    minBreakpoint: 768,
+    direction: "right",
+    getBounds: (vw) => getStudyRoomWidthBounds(vw, sidebarWidth),
+    deps: [sidebarWidth],
+  });
 
   useEffect(() => {
     if (!openComposerMenu && !showHeaderExportMenu) return;
@@ -1043,6 +1064,7 @@ export default function AskDoubtClient() {
     setHasOlderMessages(false);
     setNextCursor(null);
     setFailedSendInfo(null);
+    setActivePreview(null);
     if (!convoId || convoId === "Temporary Chat") return;
     if (skipNextConvoFetchRef.current === convoId) {
       skipNextConvoFetchRef.current = null;
@@ -3018,9 +3040,9 @@ return (
               </div>
             )}
 
-            {/* ─── CHAT BODY ─── */}
-            <main className="flex-1 relative min-h-0 overflow-hidden flex flex-col">
-              <div className="h-full flex-1 flex flex-col min-h-0">
+            {/* ─── CHAT BODY + RIGHT PREVIEW PANE ─── */}
+            <main className="flex-1 relative min-h-0 overflow-hidden flex">
+              <div className="h-full flex-1 flex flex-col min-w-0 min-h-0">
                 <InChatSearchBar
                   open={showInChatSearch}
                   query={inChatQuery}
@@ -3178,6 +3200,7 @@ return (
                                 content={msg.text}
                                 isMe={msg.role === "user"}
                                 onCitationClick={handleOpenCitation}
+                                onOpenPreview={(payload) => setActivePreview(payload)}
                                 streaming={Boolean(streamingMsgId && msg.id === streamingMsgId)}
                               />
                             )}
@@ -3744,6 +3767,14 @@ return (
                   </div>
                 </div>
               )}
+              <ProgramPreviewPanel
+                preview={activePreview}
+                desktopWidth={isPreviewDesktop ? previewPaneWidth : null}
+                isResizing={isResizingPreview}
+                onResizeStart={handlePreviewResizeStart}
+                onResetWidth={handleResetPreviewWidth}
+                onClose={() => setActivePreview(null)}
+              />
             </main>
           </div>
         </div>

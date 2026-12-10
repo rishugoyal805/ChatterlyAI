@@ -51,6 +51,7 @@ import GroupMembersDrawer from "@/components/chat/GroupMembersDrawer";
 import CreatePollModal from "@/components/chat/CreatePollModal";
 import ForwardMessageModal from "@/components/ForwardMessageModal";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
+import ProgramPreviewPanel from "@/components/ProgramPreviewPanel";
 import ThemeToggle from "@/components/ThemeToggle";
 import {
   playNotificationChime,
@@ -137,6 +138,7 @@ function ChatPageInner() {
   const [loadingCatchup, setLoadingCatchup] = useState(false);
   const [showStudyRoom, setShowStudyRoom] = useState(false);
   const [studyRoomPrefill, setStudyRoomPrefill] = useState(null);
+  const [activePreview, setActivePreview] = useState(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const lastBgSyncRef = useRef(0);
   const suppressAutoScrollRef = useRef(false);
@@ -2877,7 +2879,13 @@ return (
                 {!selectedFriend.isBlocked && (
                   <button
                     type="button"
-                    onClick={() => setShowStudyRoom((s) => !s)}
+                    onClick={() => {
+                      setShowStudyRoom((s) => {
+                        const next = !s;
+                        if (next) setActivePreview(null);
+                        return next;
+                      });
+                    }}
                     className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${
                       showStudyRoom
                         ? "bg-[#3A4A3A] text-[#FDFAF5] border-[#3A4A3A]"
@@ -3225,6 +3233,10 @@ return (
                         <MarkdownRenderer
                           content={msg.text}
                           isMe={isMe}
+                          onOpenPreview={(payload) => {
+                            setShowStudyRoom(false);
+                            setActivePreview(payload);
+                          }}
                           streaming={Boolean(streamingAiMsgId && String(msg._id) === streamingAiMsgId)}
                         />
                       )}
@@ -3644,7 +3656,17 @@ return (
               </div>
             </div>
           </div>
-          {chatboxId && (
+          {activePreview && (
+            <ProgramPreviewPanel
+              preview={activePreview}
+              desktopWidth={isStudyRoomDesktop ? studyRoomWidth : null}
+              isResizing={isResizingStudyRoom}
+              onResizeStart={handleStudyRoomResizeStart}
+              onResetWidth={handleResetStudyRoomWidth}
+              onClose={() => setActivePreview(null)}
+            />
+          )}
+          {chatboxId && !activePreview && (
             <StudyRoomPanel
               open={showStudyRoom}
               chatboxId={chatboxId}
