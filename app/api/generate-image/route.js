@@ -1,8 +1,9 @@
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
-import axios from "axios";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { generateFreeTierImage } from "@/lib/image-providers";
 
 export async function POST(req) {
   try {
@@ -32,7 +33,6 @@ export async function POST(req) {
     }
 
     const { prompt } = await req.json();
-
     if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
       return new Response(JSON.stringify({ error: "No prompt provided" }), {
         status: 400,
@@ -40,42 +40,33 @@ export async function POST(req) {
       });
     }
 
-    const HF_API_KEY = process.env.HF_API_KEY;
-
-    const response = await axios.post(
-      "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-dev",
-      { inputs: prompt },
-      {
-        headers: {
-          Authorization: `Bearer ${HF_API_KEY}`,
-          "Content-Type": "application/json",
-          Accept: "image/png",
-        },
-        responseType: "arraybuffer",
-        validateStatus: () => true,
-      }
-    );
-
-    if (response.status !== 200) {
-      let text = "";
-      try {
-        text = Buffer.from(response.data).toString("utf8");
-      } catch {}
-      throw new Error(text || "HF error");
+    const result = await generateFreeTierImage(prompt.trim());
+    if (!result.ok) {
+      return new Response(
+        JSON.stringify({
+          error: result.error,
+          retryAfterSec: result.retryAfterSec || null,
+        }),
+        {
+          status: result.status || 502,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
     }
 
-    const base64 = Buffer.from(response.data).toString("base64");
-
     return new Response(
-      JSON.stringify({ image: `data:image/png;base64,${base64}` }),
+      JSON.stringify({
+        image: result.image,
+        provider: result.provider,
+      }),
       {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }
     );
   } catch (e) {
-    console.error("HF ROUTE ERROR:", e.message);
-    return new Response(JSON.stringify({ error: e.message }), {
+    console.error("IMAGE ROUTE ERROR:", e.message);
+    return new Response(JSON.stringify({ error: e.message || "Server error" }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
     });

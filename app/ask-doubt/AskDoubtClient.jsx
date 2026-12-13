@@ -906,20 +906,95 @@ export default function AskDoubtClient() {
     const text = input.trim();
     if (!text) return;
 
-    // very simple detection: starts with "/img" or "img:" etc
-    const isImgRequest =
-      text.startsWith("/img") ||
-      text.startsWith("img:") ||
-      text.startsWith("image:") ||
-      text.startsWith("/image");
+    const isImgRequest = /^(\/img\b|\/image\b|img:|image:)/i.test(text);
 
     if (isImgRequest) {
-      await generateImage(text.replace(/^\/?(?:image|img):?/i, "").trim());
+      const cleanImgPrompt = text.replace(/^\/?(?:image|img):?/i, "").trim();
+      if (!cleanImgPrompt) {
+        toast.info("Enter a description after /img (e.g. /img serene mountain lake).");
+        return;
+      }
+      await generateImage(cleanImgPrompt);
     } else {
       await sendMessage(text);
     }
 
     setInput("");
+  };
+
+  const requestImageDataUrl = async (imgPrompt) => {
+    let serverError = "";
+    let retryAfterSec = null;
+
+    try {
+      const imgRes = await fetch("/api/generate-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: imgPrompt }),
+      });
+      const imgData = await imgRes.json().catch(() => null);
+      if (imgRes.ok && imgData?.image) {
+        return imgData.image;
+      }
+      serverError = imgData?.error || `Server returned ${imgRes.status}`;
+      if (Number.isFinite(imgData?.retryAfterSec)) {
+        retryAfterSec = imgData.retryAfterSec;
+      }
+    } catch (err) {
+      serverError = err?.message || "Server request failed";
+    }
+
+    const fetchDirectPollinations = async () => {
+      const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        imgPrompt
+      )}?width=1024&height=1024&model=zimage&nologo=true&enhance=true`;
+      const res = await fetch(directUrl);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob && blob.type.startsWith("image/") && blob.size > 512) {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () =>
+              typeof reader.result === "string"
+                ? resolve(reader.result)
+                : reject(new Error("Could not encode generated image"));
+            reader.onerror = () => reject(new Error("Could not read generated image"));
+            reader.readAsDataURL(blob);
+          });
+          return { ok: true, dataUrl };
+        }
+      } else if (res.status === 402 || res.status === 429) {
+        const errPayload = await res.json().catch(() => null);
+        const msg = String(errPayload?.error?.message || "");
+        const match = msg.match(/retry\s+after\s+(\d+)\s*s/i);
+        return {
+          ok: false,
+          retryAfterSec: match ? parseInt(match[1], 10) : retryAfterSec,
+          message: msg,
+        };
+      }
+      return { ok: false };
+    };
+
+    // Browser-direct free CORS fallback if serverless endpoint timed out or hit shared IP limits
+    try {
+      const firstDirect = await fetchDirectPollinations();
+      if (firstDirect.ok) return firstDirect.dataUrl;
+      if (firstDirect.message) serverError = firstDirect.message;
+      const waitSec = firstDirect.retryAfterSec ?? retryAfterSec;
+
+      if (Number.isFinite(waitSec) && waitSec > 0 && waitSec <= 18) {
+        toast.info(`Free image queue cooling down (~${waitSec}s) — generating automatically…`);
+        await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
+        const retried = await fetchDirectPollinations();
+        if (retried.ok) return retried.dataUrl;
+        if (retried.message) serverError = retried.message;
+      }
+    } catch {
+      // fall through to throw clean message
+    }
+
+    throw new Error(serverError || "Failed to generate image");
   };
 
   const generateImage = async (prompt) => {
@@ -984,18 +1059,8 @@ export default function AskDoubtClient() {
         );
       }
 
-      // 3️⃣ Call HF API and get base64
-      const imgRes = await fetch("/api/generate-image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
-      });
-
-      const imgData = await imgRes.json();
-      if (!imgRes.ok || !imgData?.image) {
-        throw new Error(imgData?.error || "Failed to generate image");
-      }
-      const base64Image = imgData.image;
+      // 3️⃣ Generate image via free-tier server chain with browser fallback
+      const base64Image = await requestImageDataUrl(prompt);
 
       // 5️⃣ Save AI message (backend uploads to Cloudinary)
       const aiSave = await fetch("/api/Save-Message", {
@@ -1044,14 +1109,16 @@ export default function AskDoubtClient() {
         }),
       });
 
-      await fetchUserChats();
+      invalidateClientCache([`conversation:${activeConvoId}`, "ai_chats", "analytics"]);
+      await fetchUserChats(true);
     } catch (err) {
-      // console.error("IMAGE GEN ERROR:", err);
+      const reason = err?.message || "Failed to generate image. Try again.";
+      toast.error(reason);
       setMessages((prev) => [
         ...prev,
         {
           role: "bot",
-          text: "⚠️ Failed to generate image. Try again.",
+          text: `⚠️ ${reason}`,
           isImg: false,
         },
       ]);
@@ -1706,11 +1773,7 @@ export default function AskDoubtClient() {
       return;
     }
 
-    const isImgRequest =
-      text.startsWith("/img") ||
-      text.startsWith("img:") ||
-      text.startsWith("image:") ||
-      text.startsWith("/image");
+    const isImgRequest = /^(\/img\b|\/image\b|img:|image:)/i.test(text);
 
     const cleanPrompt = isImgRequest
       ? text.replace(/^\/?(?:image|img):?/i, "").trim()
@@ -1753,17 +1816,7 @@ export default function AskDoubtClient() {
       }
 
       if (isImgRequest) {
-        const imgRes = await fetch("/api/generate-image", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: cleanPrompt }),
-        });
-
-        const imgData = await imgRes.json();
-        if (!imgRes.ok || !imgData?.image) {
-          throw new Error(imgData?.error || "Failed to generate image");
-        }
-        const base64Image = imgData.image;
+        const base64Image = await requestImageDataUrl(cleanPrompt);
 
         const aiSave = await fetch("/api/Save-Message", {
           method: "POST",
@@ -1817,6 +1870,7 @@ export default function AskDoubtClient() {
           body: JSON.stringify({ convoId }),
         });
 
+        invalidateClientCache([`conversation:${convoId}`, "ai_chats", "analytics"]);
         setLoading(false);
         return;
       }
@@ -1898,11 +1952,7 @@ export default function AskDoubtClient() {
     if (index === -1) return;
 
     const previousMessages = messages;
-    const isImgReq =
-      trimmedText.startsWith("/img") ||
-      trimmedText.startsWith("img:") ||
-      trimmedText.startsWith("image:") ||
-      trimmedText.startsWith("/image");
+    const isImgReq = /^(\/img\b|\/image\b|img:|image:)/i.test(trimmedText);
     const displayPrompt = isImgReq
       ? trimmedText.replace(/^\/?(?:image|img):?/i, "").trim()
       : trimmedText;
