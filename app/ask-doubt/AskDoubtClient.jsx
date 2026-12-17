@@ -56,6 +56,7 @@ import StudyToolsModal from "@/components/ask-doubt/StudyToolsModal";
 import ForwardMessageModal from "@/components/ForwardMessageModal";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import ProgramPreviewPanel from "@/components/ProgramPreviewPanel";
+import PromptStepper from "@/components/PromptStepper";
 import ThemeToggle from "@/components/ThemeToggle";
 import { extractStudyFilePages } from "@/lib/pdf-client";
 import { RiUnpinLine } from "react-icons/ri";
@@ -83,6 +84,7 @@ import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
 import { useResizablePane } from "@/hooks/useResizablePane";
+import { usePromptStepper } from "@/hooks/usePromptStepper";
 import {
   STUDY_ROOM_DEFAULT_WIDTH,
   getStudyRoomWidthBounds,
@@ -1376,7 +1378,7 @@ export default function AskDoubtClient() {
 
   const loadOlderMessages = async () => {
     if (!convoId || !hasOlderMessages || nextCursor === null || loadingOlder) {
-      return;
+      return 0;
     }
     const container = messagesContainerRef.current;
     const prevScrollHeight = container ? container.scrollHeight : 0;
@@ -1417,12 +1419,27 @@ export default function AskDoubtClient() {
           container.scrollTop = container.scrollHeight - prevScrollHeight;
         }
       });
+      return olderFormatted.length;
     } catch {
       toast.error("Could not load earlier messages.");
+      return 0;
     } finally {
       setLoadingOlder(false);
     }
   };
+
+  const isUserAiMsg = useCallback((m) => m?.role === "user", []);
+  const promptStepper = usePromptStepper({
+    messages,
+    isUserMessage: isUserAiMsg,
+    dataAttrName: "data-ai-msg-idx",
+    containerRef: messagesContainerRef,
+    canLoadOlder: hasOlderMessages,
+    loadingOlder,
+    onLoadOlder: loadOlderMessages,
+    disabled: editingIndex !== null || showShare || showStudyTools || showNewModeModal,
+    resetKey: convoId,
+  });
 
   const sendMessage = async () => {
     if (!input.trim()) return;
@@ -3126,14 +3143,16 @@ return (
                 />
 
                 {/* Messages */}
-                <div
-                  ref={messagesContainerRef}
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 220);
-                  }}
-                  className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4"
-                >
+                <div className="relative flex-1 min-h-0 flex flex-col">
+                  <div
+                    ref={messagesContainerRef}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 220);
+                      promptStepper.handleContainerScroll();
+                    }}
+                    className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4"
+                  >
                   {hasOlderMessages && (
                     <div className="flex justify-center">
                       <button
@@ -3181,7 +3200,8 @@ return (
                           ? "bubble-user max-w-[70%] sm:max-w-md"
                           : "bubble-ai max-w-[90%] sm:max-w-2xl overflow-x-auto"
                       } ${
-                        inChatMatches[activeMatchPos] === index
+                        inChatMatches[activeMatchPos] === index ||
+                        promptStepper.highlightedIdx === index
                           ? "ring-2 ring-[#5C6B5C] ring-offset-2"
                           : ""
                       }`}>
@@ -3435,15 +3455,29 @@ return (
                   <div ref={messagesEndRef} />
                 </div>
 
-                {showJumpToBottom && (
-                  <button
-                    type="button"
-                    onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
-                    className="fixed bottom-28 right-6 z-40 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-xs shadow-lg border-none cursor-pointer hover:bg-[#1C1F1A] transition"
-                  >
-                    <ChevronDown size={14} /> Latest
-                  </button>
+                {(showJumpToBottom || promptStepper.promptCount > 0) && (
+                  <div className="absolute bottom-4 right-5 z-30 flex flex-col items-end gap-2">
+                    {showJumpToBottom && (
+                      <button
+                        type="button"
+                        onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-xs shadow-lg border-none cursor-pointer hover:bg-[#1C1F1A] transition"
+                      >
+                        <ChevronDown size={14} /> Latest
+                      </button>
+                    )}
+                    <PromptStepper
+                      promptCount={promptStepper.promptCount}
+                      activePosition={promptStepper.activePosition}
+                      atFirst={promptStepper.atFirst}
+                      atLast={promptStepper.atLast}
+                      loadingOlder={loadingOlder}
+                      onPrev={promptStepper.stepPrev}
+                      onNext={promptStepper.stepNext}
+                    />
+                  </div>
                 )}
+              </div>
 
                 {/* ─── INPUT BAR (UNIFIED MODERN COMPOSER) ─── */}
                 <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-3 sm:px-5 py-3 z-20">

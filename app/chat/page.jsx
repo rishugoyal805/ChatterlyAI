@@ -1,7 +1,7 @@
 //Chat page
 "use client";
 import FallbackLayout from "./FallbackLayout";
-import React, { Suspense, useState, useEffect, useRef } from "react";
+import React, { Suspense, useCallback, useState, useEffect, useRef } from "react";
 import {
   Lightbulb,
   Menu,
@@ -52,6 +52,7 @@ import CreatePollModal from "@/components/chat/CreatePollModal";
 import ForwardMessageModal from "@/components/ForwardMessageModal";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import ProgramPreviewPanel from "@/components/ProgramPreviewPanel";
+import PromptStepper from "@/components/PromptStepper";
 import ThemeToggle from "@/components/ThemeToggle";
 import {
   playNotificationChime,
@@ -68,6 +69,7 @@ import { createAuthenticatedSocket } from "@/lib/socket-client";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { useResizablePane } from "@/hooks/useResizablePane";
 import { useSidebarLayout } from "@/hooks/useSidebarLayout";
+import { usePromptStepper } from "@/hooks/usePromptStepper";
 import {
   STUDY_ROOM_DEFAULT_WIDTH,
   getStudyRoomWidthBounds,
@@ -1516,7 +1518,7 @@ function ChatPageInner() {
 
   const handleLoadOlderMessages = async () => {
     if (!chatboxId || earlierMessageIds.length === 0 || loadingOlderMessages) {
-      return;
+      return 0;
     }
     const FRIEND_PAGE_SIZE = 40;
     const batchIds = earlierMessageIds.slice(-FRIEND_PAGE_SIZE);
@@ -1547,12 +1549,42 @@ function ChatPageInner() {
         });
       }
       setEarlierMessageIds(remainingIds);
+      return olderMsgs.length;
     } catch {
       toast.error("Could not load earlier messages.");
+      return 0;
     } finally {
       setLoadingOlderMessages(false);
     }
   };
+
+  const isMyChatMsg = useCallback(
+    (m) =>
+      Boolean(
+        userEmail &&
+          m?.senderEmail?.toLowerCase() === userEmail.toLowerCase() &&
+          !m?.isAI &&
+          m?.senderEmail !== "AI"
+      ),
+    [userEmail]
+  );
+
+  const promptStepper = usePromptStepper({
+    messages,
+    isUserMessage: isMyChatMsg,
+    dataAttrName: "data-chat-msg-idx",
+    containerRef: messagesContainerRef,
+    canLoadOlder: earlierMessageIds.length > 0,
+    loadingOlder: loadingOlderMessages,
+    onLoadOlder: handleLoadOlderMessages,
+    disabled:
+      !chatboxId ||
+      editingIndex !== null ||
+      isAddFriendModalOpen ||
+      isAddMemberModalOpen ||
+      showPollModal,
+    resetKey: chatboxId,
+  });
 
   const requestAiMention = async ({
     prompt,
@@ -3087,15 +3119,17 @@ return (
             )}
 
             {/* Messages */}
-            <div
-              ref={messagesContainerRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                setShowJumpToBottom(distFromBottom > 220);
-              }}
-              className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4"
-            >
+            <div className="relative flex-1 min-h-0 flex flex-col">
+              <div
+                ref={messagesContainerRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  setShowJumpToBottom(distFromBottom > 220);
+                  promptStepper.handleContainerScroll();
+                }}
+                className="thin-scroll flex-1 overflow-y-auto px-4 md:px-6 py-5 space-y-4"
+              >
               {earlierMessageIds.length > 0 && (
                 <div className="flex justify-center">
                   <button
@@ -3179,7 +3213,8 @@ return (
                         ? "bg-[#EDF2EC] text-[#1C1F1A] rounded-[14px_14px_14px_4px] border border-[#B8C7B4]"
                         : "bubble-friend"
                   } ${
-                    inChatMatches[activeMatchPos] === idx
+                    inChatMatches[activeMatchPos] === idx ||
+                    promptStepper.highlightedIdx === idx
                       ? "ring-2 ring-[#5C6B5C] ring-offset-2"
                       : ""
                   }`}>
@@ -3479,15 +3514,29 @@ return (
               <div ref={messagesEndRef} />
             </div>
 
-            {showJumpToBottom && (
-              <button
-                type="button"
-                onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
-                className="fixed bottom-24 right-6 z-40 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-xs shadow-lg border-none cursor-pointer hover:bg-[#1C1F1A] transition"
-              >
-                <ChevronDown size={14} /> Latest
-              </button>
+            {chatboxId && (showJumpToBottom || promptStepper.promptCount > 0) && (
+              <div className="absolute bottom-4 right-5 z-30 flex flex-col items-end gap-2">
+                {showJumpToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A4A3A] text-[#FDFAF5] text-xs shadow-lg border-none cursor-pointer hover:bg-[#1C1F1A] transition"
+                  >
+                    <ChevronDown size={14} /> Latest
+                  </button>
+                )}
+                <PromptStepper
+                  promptCount={promptStepper.promptCount}
+                  activePosition={promptStepper.activePosition}
+                  atFirst={promptStepper.atFirst}
+                  atLast={promptStepper.atLast}
+                  loadingOlder={loadingOlderMessages}
+                  onPrev={promptStepper.stepPrev}
+                  onNext={promptStepper.stepNext}
+                />
+              </div>
             )}
+          </div>
 
             {/* ─── INPUT BAR ─── */}
             <div className="flex-shrink-0 bg-[#F3EDE1]/95 backdrop-blur-lg border-t border-[#D6CFBF] px-4 md:px-6 py-2.5 z-20">
